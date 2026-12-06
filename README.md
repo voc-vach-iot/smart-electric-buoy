@@ -60,6 +60,23 @@ Mạch gửi:
 
 Mạch nhận: nhận gói, kiểm mã khóa, trả ACK, đóng relay khi bồn cạn, mở khi bồn đầy, rồi cập nhật Blynk. Nút nhấn hoặc Blynk V0 đảo bơm bằng tay; gói ESP-NOW tiếp theo từ phao sẽ ghi đè (chủ ý).
 
+## Tiêu thụ điện (mạch gửi)
+
+Đo bằng [current-bench](https://github.com/voc-vach-iot/current-bench) ở dải 0.1Ω, đã trừ dòng nền của máy đo:
+
+| | Dòng |
+|---|---|
+| Ngủ (trở phao 100k) | ~44 µA (dao động 42–48 µA khi có 2 tụ 1000µF ở chân pin và chân nguồn CH32) |
+| Mỗi lần gửi | đỉnh ~100 mA, kéo dài 0,4–0,7 s (~0,0075 mAh) |
+
+Pin 1000mAh, bơm bật/tắt 2 lần/ngày: ~1,07 mAh/ngày, dùng được khoảng 2,5 năm (chưa tính pin tự xả).
+
+Trong 44 µA lúc ngủ, khoảng 33 µA đi qua trở kéo xuống 100k của phao đang đóng. Muốn giảm thêm có thể đổi trở lớn hơn (ví dụ 470k, dòng ngủ còn ~18 µA), nhưng trở lớn dễ bắt nhiễu theo dây phao làm CH32 thức nhầm: nên thêm tụ 100nF từ chân phao xuống GND sát CH32 và theo dõi vài ngày. Mạch hiện tại vẫn dùng 100k.
+
+Hai điểm trong firmware CH32 để giữ dòng ngủ thấp:
+- Các pad không đưa ra chân của J4M6 được đặt ANALOG (để thả nổi tốn thêm hàng trăm µA).
+- Thư viện đặt chân wake thành INPUT_PULLDOWN; trước khi ngủ, chân phao đang HIGH được trả về INPUT, nếu không ~75 µA chảy qua trở kéo xuống nội.
+
 ## Cấu hình
 
 - `include/secrets.h` (không có trên repo): chép `include/secrets.example.h` thành `secrets.h` rồi điền `SECRET_KEY` (mã chung giữa mạch gửi và mạch nhận), thông tin Blynk, SSID, mật khẩu Wi-Fi và OTA.

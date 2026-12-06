@@ -21,6 +21,14 @@ static const POWER_WakeupConfiguration_t wakeupConfig = {
 
 static void setup()
 {
+    // 0. Pad không đưa ra chân của J4M6 (SOP8) để mặc định Input thả nổi -> dẫn xuyên khi Standby (~60µA).
+    //    Chỉ đặt ANALOG các pad này; KHÔNG đụng PA1/PA2/PC1/PC2/PC4/PD1 và pad nối chung PD4/PD5/PD6
+    //    (PC1/PC4 ANALOG thì phao không đánh thức được; PA2 thả nổi thì ESP vào chế độ nạp do GPIO0 LOW).
+    static const uint8_t unbondedC[] = {0, 3, 5, 6, 7};
+    static const uint8_t unbondedD[] = {0, 2, 3, 7};
+    for (uint8_t i = 0; i < sizeof(unbondedC); i++) pinModePort(GPIOC, unbondedC[i], ANALOG);
+    for (uint8_t i = 0; i < sizeof(unbondedD); i++) pinModePort(GPIOD, unbondedD[i], ANALOG);
+
     // 1. Chân Phao FULL và EMPTY cấu hình INPUT
     pinMode(PIN_PUMP_FULL, INPUT);
     pinMode(PIN_PUMP_EMPTY, INPUT);
@@ -144,6 +152,11 @@ static void loop()
 
     printf("-> [LOG]: Chuan bi chim vao Sleep...\r\n");
     delayMs(5);
+
+    // Trở kéo xuống nội (~45k) chỉ cần cho chân phao đang LOW (thả nổi khi phao hở, chờ cạnh lên).
+    // Chân đang HIGH đã bị phao nối cứng lên 3.3V: để kéo xuống thì ~73µA chảy qua trở nội suốt lúc ngủ.
+    pinMode(PIN_PUMP_FULL, digitalRead(PIN_PUMP_FULL) == HIGH ? INPUT : INPUT_PULLDOWN);
+    pinMode(PIN_PUMP_EMPTY, digitalRead(PIN_PUMP_EMPTY) == HIGH ? INPUT : INPUT_PULLDOWN);
 
     // Standby (~8-10uA), thức dậy chạy tiếp dòng dưới (RAM được giữ nguyên)
     powerStandby();
