@@ -73,7 +73,7 @@ Mạch nhận: nhận gói, kiểm mã khóa, trả ACK, đóng relay khi bồn 
 
 [![Kéo phao: mạch gửi thức, dòng vọt lên rồi về ngủ, dải 0.1Ω (bấm để xem video)](docs/media/keo-phao-gui.jpg)](docs/media/keo-phao-gui.mp4)
 
-Màn hình máy đo cập nhật chậm nên video chỉ bắt được một phần đỉnh (~78 mA); đỉnh ~100 mA lấy từ log CSV.
+Ảnh trên là khung hình đỉnh 106 mA lúc ESP-01S gửi.
 
 Pin 1000mAh, bơm bật/tắt 2 lần/ngày: ~1,07 mAh/ngày, dùng được khoảng 2,5 năm (chưa tính pin tự xả).
 
