@@ -69,6 +69,12 @@ Mạch nhận: nhận gói, kiểm mã khóa, trả ACK, đóng relay khi bồn 
 | Ngủ (trở phao 100k) | ~44 µA (dao động 42–48 µA khi có 2 tụ 1000µF ở chân pin và chân nguồn CH32) |
 | Mỗi lần gửi | đỉnh ~100 mA, kéo dài 0,4–0,7 s (~0,0075 mAh) |
 
+![Dòng ngủ ~44µA, dải 33Ω](docs/media/dong-ngu-33r.jpg)
+
+[![Kéo phao: mạch gửi thức, dòng vọt lên rồi về ngủ, dải 0.1Ω (bấm để xem video)](docs/media/keo-phao-gui.jpg)](docs/media/keo-phao-gui.mp4)
+
+Màn hình máy đo cập nhật chậm nên video chỉ bắt được một phần đỉnh (~78 mA); đỉnh ~100 mA lấy từ log CSV.
+
 Pin 1000mAh, bơm bật/tắt 2 lần/ngày: ~1,07 mAh/ngày, dùng được khoảng 2,5 năm (chưa tính pin tự xả).
 
 Trong 44 µA lúc ngủ, khoảng 33 µA đi qua trở kéo xuống 100k của phao đang đóng. Muốn giảm thêm có thể đổi trở lớn hơn (ví dụ 470k, dòng ngủ còn ~18 µA), nhưng trở lớn dễ bắt nhiễu theo dây phao làm CH32 thức nhầm: nên thêm tụ 100nF từ chân phao xuống GND sát CH32 và theo dõi vài ngày. Mạch hiện tại vẫn dùng 100k.
