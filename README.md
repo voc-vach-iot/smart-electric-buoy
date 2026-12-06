@@ -62,7 +62,7 @@ Mạch nhận: nhận gói, kiểm mã khóa, trả ACK, đóng relay khi bồn 
 
 ## Tiêu thụ điện (mạch gửi)
 
-Đo bằng [current-bench](https://github.com/voc-vach-iot/current-bench) ở dải 0.1Ω, đã trừ dòng nền của máy đo:
+Đo bằng [current-bench](https://github.com/voc-vach-iot/current-bench), đã trừ dòng nền của máy đo. Dòng ngủ đo ở dải 33Ω cho chính xác; lúc gửi phải khóa dải 0.1Ω (dải 33Ω sụt áp lớn, tự đổi dải thì ngắt nguồn thoáng qua, ESP-01S không khởi động được), ở dải này dòng ngủ đọc lệch lên ~61 µA.
 
 | | Dòng |
 |---|---|
