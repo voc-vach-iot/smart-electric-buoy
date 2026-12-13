@@ -11,7 +11,7 @@ Node Sender (chạy pin):
 | CH32V003J4M6 (SOP8) | quản lý nguồn, ngủ Standby | platformio.ini `-D CH32V003_J4M6` |
 | ESP-01S | ESP-NOW sender, đọc VCC qua ADC_VCC | sender.cpp:7 |
 | LDO HT7333 | ổn áp từ pin, ra 3.3 V | xác nhận của chủ mạch |
-| Tụ 1000 µF | lọc rail 3.3 V ngay sau HT7333, giữ đỉnh dòng khi TX | đã xác nhận |
+| 2 tụ 1000 µF | C1 ở đầu ra HT7333 (rail 3.3 V), C2 ở đầu vào HT7333 (B+/B- của pin); giữ đỉnh dòng khi TX | đã xác nhận |
 | Công tắc nguồn cho ESP: PNP SS8550 | cao áp phía VCC, base kéo LOW để dẫn; collector cấp rail ESP (VCC, EN/CH_PD, RST nối chung) | chủ mạch xác nhận; user_config.h:24-27 |
 | R base | 330 Ω từ PC2 (pin6) | chủ mạch xác nhận |
 | R pull-up base-emitter | 100 kΩ, giữ PNP tắt khi CH32 ngủ | chủ mạch xác nhận |
@@ -48,7 +48,7 @@ Không có giá trị R, diode nào khác trong repo.
 | PNP SS8550 collector | ESP-01S VCC + CH_PD/EN + RST (nối chung) | ESP_VCC | Cả ba cùng rail đã chuyển mạch |
 | Phao FULL | CH32 PC1 (pin5) | FLOAT_FULL | Active HIGH, đánh thức rising; 100k pull-down ngoài. Tạm nối cặp A1-A2 (A1 vào 3V3, A2 vào PC1); CHƯA đo, xem ghi chú dưới |
 | Phao EMPTY | CH32 PC4 (pin7) | FLOAT_EMPTY | Active HIGH, đánh thức rising; 100k pull-down ngoài. Tạm nối cặp B1-B2 (B1 vào 3V3, B2 vào PC4); CHƯA đo |
-| Pin + | HT7333 VIN | VBAT | Pin cấp LDO |
+| Pin + | HT7333 VIN | VBAT | Pin cấp LDO. Tụ C2 1000 µF giữa B+ và B- |
 | HT7333 VOUT (3.3 V) | CH32 VDD (pin4), nguồn cho khóa PNP | RAIL_3V3 | Cùng một rail 3.3 V cấp CH32V003 và phía trước SS8550 (ESP-01S). Tụ 1000 µF trên rail |
 | Pin - | CH32 VSS (pin2), ESP GND | GND | |
 | CH32 PD1 (pin8) | cổng nạp/printf debug (SWIO) | SWIO | printf dùng debug lib |
@@ -112,7 +112,9 @@ ESP-01 receiver: GPIO0 = RELAY_PIN (config.h:66), GPIO2 = BUTTON_PIN (config.h:7
 
 ## 6. Lưu ý thiết kế
 
-HT7333 ra tối đa khoảng 250 mA, nhưng đỉnh phát Wi-Fi của ESP-01S có thể vượt 300 mA. Tụ 1000 µF giữ rail khi có đỉnh ngắn. Cần đo độ sụt rail 3.3 V lúc phát (TX).
+HT7333 ra tối đa khoảng 250 mA, nhưng đỉnh phát Wi-Fi của ESP-01S có thể vượt 300 mA. Tụ C1 1000 µF giữ rail khi có đỉnh ngắn. Cần đo độ sụt rail 3.3 V lúc phát (TX).
+
+Tụ C2 1000 µF ở B+/B- (đầu vào HT7333) bù sụt áp do điện trở trong của pin và dây khi ESP phát. Khi chưa có C2, ESP đo VCC lúc phát chỉ báo ~17% pin; thêm C2 lên ~87%; sau khi chuyển đo VCC lên trước lúc bật WiFi thì báo ~100% (pin đầy).
 
 ## 7. Chưa rõ / mâu thuẫn
 

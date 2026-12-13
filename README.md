@@ -72,7 +72,7 @@ Mạch nhận: nhận gói, kiểm mã khóa, trả ACK, đóng relay khi bồn 
 
 | | Dòng |
 |---|---|
-| Ngủ (trở phao 100k) | ~44 µA (dao động 42–48 µA khi có 2 tụ 1000µF ở chân pin và chân nguồn CH32) |
+| Ngủ (trở phao 100k) | ~44 µA (dao động 42–48 µA khi có 2 tụ 1000µF ở đầu vào và đầu ra HT7333) |
 | Mỗi lần gửi | đỉnh ~100 mA, kéo dài 0,4–0,7 s (~0,0075 mAh) |
 
 ![Dòng ngủ ~44µA, dải 33Ω](docs/media/dong-ngu-33r.jpg)

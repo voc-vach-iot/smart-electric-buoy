@@ -16,7 +16,7 @@ Ghi chú: Link mua là link affiliate; mua qua link giúp ủng hộ Vọc Vạc
 | 6 | Transistor PNP SS8550 | TO-92 | 1 | Khóa nguồn phía cao cấp cho ESP-01S | [Shopee](https://s.shopee.vn/AAJ2F5mqMo) |
 | 7 | Điện trở 330 Ω | 1/4 W, ±5% | 1 | R1: base SS8550 từ PC2 | [Shopee](https://s.shopee.vn/9zzc2q95c6) |
 | 8 | Điện trở 100 kΩ | 1/4 W, ±5% | 3 | R2: kéo base-emitter SS8550 (1 cái); kéo chân phao FULL và EMPTY (2 cái) | [Shopee](https://s.shopee.vn/9V3LS0hU2w) |
-| 9 | Tụ hóa 1000 µF | 16 V | 1 | C1: lọc rail 3.3 V sau HT7333, giữ đỉnh dòng khi ESP phát | [Shopee](https://s.shopee.vn/4B1p6JuhJJ) |
+| 9 | Tụ hóa 1000 µF | 16 V | 2 | C1: đầu ra HT7333 (rail 3.3 V); C2: đầu vào HT7333 (B+/B- của pin). Giữ đỉnh dòng khi ESP phát | [Shopee](https://s.shopee.vn/4B1p6JuhJJ) |
 | 10 | Pin LiPo 3.7 V | 1000 mAh | 1 | Nguồn cho mạch phao | [Shopee](https://s.shopee.vn/70M0TYQgC9) |
 | 11 | Bộ phao điện (gồm 2 quả phao) | Phao mực nước 2 cặp tiếp điểm | 1 | Cả 2 phao chìm (cạn) thì cặp EMPTY thông, cả 2 phao nổi (đầy) thì cặp FULL thông; CH32 nối 2 cặp này để thức dậy và đọc trạng thái. Hãng khác nhau nối khác nhau, đo thông mạch trước khi nối | [Shopee](https://s.shopee.vn/9V3LSGbhwx) |
 | 12 | Breadboard mini | | 1 | Lắp mạch gửi | [Shopee](https://s.shopee.vn/70M0TdGPUB) |
