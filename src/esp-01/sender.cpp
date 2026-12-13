@@ -193,6 +193,19 @@ void setup()
     DBG_BEGIN(74880, SERIAL_8N1, SERIAL_TX_ONLY);
     DBG_PRINTLN("\n\n--- SENDER (NO RTC) ---");
 
+    // Đo điện áp VCC trước khi bật WiFi/ESP-NOW để tránh dòng xung của RF làm sụt rail
+    uint32_t vcc_acc = 0;
+    for (int i = 0; i < 8; i++)
+    {
+        vcc_acc += EspClass::getVcc();
+        delay(1);
+    }
+    uint32_t avg = vcc_acc / 8 + VCC_SS8550_OFFSET;
+    if (avg > BATTERY_MAX) avg = BATTERY_MAX;
+    if (avg < BATTERY_CRITICAL) avg = BATTERY_CRITICAL;
+    myData.battery_voltage = avg;
+    DBG_PRINTF("Dbg: VCC = %d mV\n", myData.battery_voltage);
+
     WiFi.mode(WIFI_STA);
     WiFi.disconnect();
 
@@ -207,15 +220,6 @@ void setup()
 
     myData.key = SECRET_KEY;
     myData.msg_type = DATA_SEND;
-
-    // Đo điện áp VCC
-    uint32_t vcc_acc = 0;
-    for (int i = 0; i < 4; i++) vcc_acc += EspClass::getVcc();
-    uint32_t avg = vcc_acc / 4 + VCC_SS8550_OFFSET;
-    if (avg > BATTERY_MAX) avg = BATTERY_MAX;
-    if (avg < BATTERY_CRITICAL) avg = BATTERY_CRITICAL;
-    myData.battery_voltage = avg;
-    DBG_PRINTF("Dbg: VCC = %d mV\n", myData.battery_voltage);
 
     // Đọc trạng thái phao
     myData.status = getStatus();

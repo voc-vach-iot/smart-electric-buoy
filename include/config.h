@@ -34,7 +34,7 @@ typedef struct struct_message
 #define BATTERY_MAX      3300 // Điện áp sau ổn áp (hoặc pin đã vơi)
 #define BATTERY_WARNING  2800 // Mức nên báo về điện thoại để đi sạc
 #define BATTERY_CRITICAL 2600 // Mức cực kỳ nguy hiểm, nên ngắt hệ thống
-#define BATTERY_EMPTY_MV 3000 // Mức 0% hiển thị trên Blynk (sender báo ~2880 là bo sắp chết)
+#define BATTERY_EMPTY_MV 3000 // Mức 0% trên Blynk = báo đi sạc sớm (điểm chết thật chưa đo lại)
 
 // Định nghĩa chân cắm cho Sender
 #ifdef SENDER_MODE
@@ -43,7 +43,7 @@ typedef struct struct_message
 #define PIN_MODE INPUT
 #define STATUS_FULL HIGH
 #define STATUS_EMPTY LOW
-#define VCC_SS8550_OFFSET 175
+#define VCC_SS8550_OFFSET 0 // Đo trước khi bật WiFi nên không cần bù (cũ: 175 khi đo lúc RF chạy)
 
 // ============================================================================
 // CẤU HÌNH THỜI GIAN VÀ RETRY (DỄ DÀNG ĐIỀU CHỈNH)
