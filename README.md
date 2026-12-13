@@ -60,6 +60,12 @@ Mạch gửi:
 
 Mạch nhận: nhận gói, kiểm mã khóa, trả ACK, đóng relay khi bồn cạn, mở khi bồn đầy, rồi cập nhật Blynk. Nút nhấn hoặc Blynk V0 đảo bơm bằng tay; gói ESP-NOW tiếp theo từ phao sẽ ghi đè (chủ ý).
 
+## Chạy thực tế
+
+[![Bật/tắt bằng phao: kéo phao xuống thì bơm bật, thả phao lên thì bơm tắt (bấm để xem video)](docs/media/bat-tat-bang-phao.jpg)](docs/media/bat-tat-bang-phao.mp4)
+
+[![Bật/tắt bằng nút trên Blynk (bấm để xem video)](docs/media/bat-tat-bang-blynk.jpg)](docs/media/bat-tat-bang-blynk.mp4)
+
 ## Tiêu thụ điện (mạch gửi)
 
 Đo bằng [current-bench](https://github.com/voc-vach-iot/current-bench), đã trừ dòng nền của máy đo. Dòng ngủ đo ở dải 33Ω cho chính xác; lúc gửi phải khóa dải 0.1Ω (dải 33Ω sụt áp lớn, tự đổi dải thì ngắt nguồn thoáng qua, ESP-01S không khởi động được), ở dải này dòng ngủ đọc lệch lên ~61 µA.
