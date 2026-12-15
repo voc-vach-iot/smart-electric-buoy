@@ -1,0 +1,1154 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport"
+        content="width=device-width, initial-scale=1.0, maximum-scale=1.0,
+                 user-scalable=no, viewport-fit=cover" />
+  <title>Điều Khiển Máy Bơm Nước</title>
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --text: #0f172a;
+      --accent: #0284c7;
+
+      --bg-color: var(--bg);
+      --card-bg: #ffffff;
+      --text-primary: var(--text);
+      --text-secondary: #475569;
+      --border-color: #cbd5e1;
+      --accent-color: var(--accent);
+      --header-bg: var(--accent-color);
+      --header-text: #ffffff;
+      --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+
+      --status-on: #16a34a;
+      --status-off: #64748b;
+      --btn-10: #0284c7;
+      --btn-20: #7c3aed;
+      --btn-30: #ea580c;
+      --btn-stop: #dc2626;
+      --warning: #eab308;
+      --danger: #dc2626;
+      --track-bg: #e2e8f0;
+      --bat-text: #0f172a;
+      --bat-pill-bg: #e2e8f0;
+      --running-bg: #dcfce7;
+      --running-text: #15803d;
+      --radius: 14px;
+    }
+
+    body.theme-dark {
+      --bg: #0b0e14;
+      --text: #e2e8f0;
+      --accent: #38bdf8;
+
+      --card-bg: #141923;
+      --text-secondary: #94a3b8;
+      --border-color: #263042;
+      --header-bg: #163244;
+      --header-text: #e2f1f8;
+      --status-on: #15803d;
+      --status-off: #334155;
+      --btn-10: #0369a1;
+      --btn-20: #6d28d9;
+      --btn-30: #b45309;
+      --btn-stop: #b91c1c;
+      --warning: #ca8a04;
+      --danger: #dc2626;
+      --track-bg: #243042;
+      --bat-text: #f8fafc;
+      --bat-pill-bg: #263347;
+      --running-bg: #0f291e;
+      --running-text: #6ee7b7;
+    }
+
+    body.theme-black {
+      --bg: #000000;
+      --text: #e4e4e7;
+      --accent: #38bdf8;
+
+      --card-bg: #0d0f12;
+      --text-secondary: #a1a1aa;
+      --border-color: #22262e;
+      --header-bg: #102430;
+      --header-text: #e4e4e7;
+      --status-on: #166534;
+      --status-off: #27272a;
+      --btn-10: #075985;
+      --btn-20: #5b21b6;
+      --btn-30: #9a3412;
+      --btn-stop: #991b1b;
+      --warning: #ca8a04;
+      --danger: #dc2626;
+      --track-bg: #20242c;
+      --bat-text: #ffffff;
+      --bat-pill-bg: #1f242d;
+      --running-bg: #052e16;
+      --running-text: #86efac;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      width: 100%;
+      overflow-x: hidden;
+    }
+
+    body {
+      background-color: var(--bg-color);
+      color: var(--text-primary);
+      font-family: var(--font-family);
+      font-size: 15px;
+      line-height: 1.45;
+      padding: 10px;
+      min-height: 100vh;
+    }
+
+    .header {
+      width: 100%;
+      max-width: 1120px;
+      margin: 0 auto 10px;
+      background-color: var(--header-bg);
+      color: var(--header-text);
+      border: 1.5px solid var(--border-color);
+      border-radius: var(--radius);
+      padding: 10px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .device-name {
+      font-weight: 800;
+      font-size: 15px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+
+    .conn-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background-color: rgba(255, 255, 255, 0.16);
+      flex-shrink: 0;
+    }
+
+    .conn-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background-color: #cbd5e1;
+    }
+
+    .conn-badge.online .conn-dot { background-color: #4ade80; }
+
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 10px;
+      width: 100%;
+      max-width: 1120px;
+      margin: 0 auto;
+    }
+
+    @media (min-width: 700px) {
+      body { padding: 14px; }
+      .layout {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+        align-items: stretch;
+        gap: 14px;
+      }
+      .col-right .history-card {
+        flex: 1 1 auto;
+        min-height: 0;
+      }
+      .col-right .table-wrap {
+        flex: 1 1 auto;
+        min-height: 150px;
+      }
+    }
+
+    .col-left, .col-right {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+      width: 100%;
+    }
+
+    .card {
+      background-color: var(--card-bg);
+      border: 1.5px solid var(--border-color);
+      border-radius: var(--radius);
+      padding: 13px;
+      min-width: 0;
+      width: 100%;
+    }
+
+    .battery-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+
+    .battery-values {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 800;
+      font-size: 14px;
+    }
+
+    #batPercent {
+      color: var(--bat-text);
+      background-color: var(--bat-pill-bg);
+      border: 1px solid var(--border-color);
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .battery-voltage {
+      color: var(--text-secondary);
+      font-size: 13px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .battery-meta {
+      margin-top: 6px;
+      font-size: 11.5px;
+      color: var(--text-secondary);
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 14px;
+      border-radius: 999px;
+      background-color: var(--track-bg);
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background-color: var(--status-on);
+      transition: width 0.3s ease, background-color 0.3s ease;
+    }
+
+    @keyframes pumpPulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.35); }
+      50% { box-shadow: 0 0 0 6px rgba(74, 222, 128, 0); }
+    }
+
+    @keyframes dotBlink {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.35; transform: scale(0.75); }
+    }
+
+    .status-card {
+      text-align: center;
+      color: #f8fafc;
+      border: 1.5px solid var(--border-color);
+      background-color: var(--status-off);
+      min-height: 134px;
+      padding: 13px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      transition: background-color 0.2s, border-color 0.2s;
+    }
+
+    .status-card.is-on {
+      background-color: var(--status-on);
+      border-color: var(--status-on);
+      animation: pumpPulse 2.2s ease-in-out infinite;
+    }
+
+    .status-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      opacity: 0.9;
+      line-height: 1.2;
+    }
+
+    .status-main {
+      font-size: 25px;
+      font-weight: 900;
+      letter-spacing: 0.02em;
+      line-height: 1.15;
+    }
+
+    .timer-box {
+      width: 100%;
+      max-width: 320px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .timer-box.is-empty { visibility: hidden; }
+
+    .timer-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 26px;
+      padding: 0 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 800;
+      background-color: rgba(255, 255, 255, 0.22);
+      color: #ffffff;
+      white-space: nowrap;
+    }
+
+    .timer-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background-color: #ffffff;
+      animation: dotBlink 1.1s ease-in-out infinite;
+    }
+
+    .timer-track {
+      width: 100%;
+      height: 7px;
+      border-radius: 999px;
+      background-color: rgba(255, 255, 255, 0.25);
+      overflow: hidden;
+    }
+
+    .timer-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background-color: #ffffff;
+      transition: width 0.5s linear;
+    }
+
+    .section-title {
+      font-size: 13px;
+      font-weight: 800;
+      color: var(--text-secondary);
+      margin-bottom: 9px;
+    }
+
+    .btn-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+      gap: 8px;
+      margin-bottom: 9px;
+    }
+
+    button {
+      font-family: inherit;
+      font-weight: 800;
+      border: none;
+      border-radius: 11px;
+      min-height: 48px;
+      padding: 8px 6px;
+      color: #ffffff;
+      cursor: pointer;
+      transition: opacity 0.2s, transform 0.1s;
+    }
+
+    button:active:not(:disabled) { transform: scale(0.97); }
+    button:disabled, .btn-locked button { opacity: 0.45; pointer-events: none; }
+
+    .btn-timer-0 { background-color: var(--btn-10); font-size: 14px; }
+    .btn-timer-1 { background-color: var(--btn-20); font-size: 14px; }
+    .btn-timer-2 { background-color: var(--btn-30); font-size: 14px; }
+    .btn-stop { width: 100%; font-size: 15px; background-color: var(--btn-stop); }
+
+    details.config-card summary {
+      list-style: none;
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      font-weight: 800;
+      color: var(--text-secondary);
+    }
+
+    details.config-card summary::-webkit-details-marker { display: none; }
+
+    .config-body { margin-top: 10px; display: grid; grid-template-columns: 1fr; gap: 9px; }
+    .config-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { font-size: 11.5px; font-weight: 700; color: var(--text-secondary); }
+
+    .field input {
+      width: 100%;
+      min-height: 36px;
+      padding: 6px 10px;
+      border-radius: 9px;
+      border: 1.5px solid var(--border-color);
+      background-color: var(--bg-color);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .btn-save-cfg { min-height: 38px; font-size: 13px; background-color: var(--btn-10); }
+
+    .log-box {
+      background-color: var(--card-bg);
+      border: 1.5px solid var(--border-color);
+      border-left: 4px solid var(--accent-color);
+      border-radius: var(--radius);
+      padding: 10px 12px;
+      font-size: 12.5px;
+      color: var(--text-primary);
+      word-break: break-word;
+    }
+
+    .log-label { font-weight: 800; color: var(--text-secondary); margin-right: 4px; }
+
+    /* Log kết quả gọn ở cột phải dưới Lịch sử */
+    .console-card {
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .console-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .console-header .section-title {
+      margin-bottom: 0;
+      font-size: 12px;
+    }
+
+    .btn-clear-log {
+      min-height: 24px;
+      padding: 2px 8px;
+      font-size: 11px;
+      border-radius: 7px;
+      background-color: var(--status-off);
+    }
+
+    .console-list {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      line-height: 1.35;
+      height: 76px;
+      max-height: 76px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .console-item { word-break: break-word; color: var(--text-secondary); }
+    .console-item.is-error { color: #f87171; font-weight: 700; }
+    .console-item.is-ok { color: #4ade80; }
+
+    .history-card { display: flex; flex-direction: column; }
+    .history-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px; flex-shrink: 0; }
+    .history-header .section-title { margin-bottom: 0; }
+
+    .btn-reload {
+      min-height: 34px;
+      padding: 5px 12px;
+      font-size: 12px;
+      border-radius: 999px;
+      background-color: var(--btn-10);
+      flex-shrink: 0;
+    }
+
+    .table-wrap { width: 100%; max-width: 100%; overflow: auto; -webkit-overflow-scrolling: touch; min-height: 180px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; min-width: 280px; }
+    th, td { padding: 8px 6px; border-bottom: 1px solid var(--border-color); white-space: nowrap; text-align: left; }
+    th { position: sticky; top: 0; background-color: var(--card-bg); color: var(--text-secondary); font-size: 11.5px; font-weight: 800; z-index: 1; }
+    tbody tr:last-child td { border-bottom: none; }
+
+    .badge-running {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background-color: var(--running-bg);
+      color: var(--running-text);
+      font-weight: 800;
+      font-size: 11.5px;
+    }
+
+    .empty-msg { text-align: center !important; color: var(--text-secondary); padding: 18px 6px !important; }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <div class="header-left">
+      <div class="device-name" id="deviceName">Máy bơm nước</div>
+    </div>
+    <div class="conn-badge" id="connBadge">
+      <span class="conn-dot"></span>
+      <span id="connText">Ngoại tuyến</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <div class="col-left">
+      <section class="card">
+        <div class="battery-header">
+          <span class="section-title" style="margin-bottom:0;">Pin phao nước</span>
+          <div class="battery-values">
+            <span id="batPercent">--%</span>
+            <span class="battery-voltage" id="batVoltage">-- V</span>
+          </div>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="batBar"></div>
+        </div>
+        <div class="battery-meta" id="batRangeMeta">Ngưỡng pin: 3000–3300 mV (V6/V7)</div>
+      </section>
+
+      <section class="card status-card" id="statusCard">
+        <div class="status-label">Trạng thái máy bơm</div>
+        <div class="status-main" id="statusText">ĐÃ TẮT</div>
+        <div class="timer-box is-empty" id="timerBox">
+          <div class="timer-badge">
+            <span class="timer-dot"></span>
+            <span id="timerText">Hẹn giờ: còn 0 phút</span>
+          </div>
+          <div class="timer-track">
+            <div class="timer-fill" id="timerBar"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="controlCard">
+        <div class="section-title">Bật bơm hẹn giờ</div>
+        <div class="btn-grid" id="timerBtnContainer"></div>
+        <button type="button" class="btn-stop" id="btnStop">Tắt bơm</button>
+      </section>
+
+      <details class="card config-card">
+        <summary>
+          <span>Cấu hình mức hẹn giờ &amp; ngưỡng pin (V5–V7)</span>
+          <span>Mở</span>
+        </summary>
+        <div class="config-body">
+          <div class="field">
+            <label for="cfgPresets">Các mức hẹn giờ (V5, phút)</label>
+            <input id="cfgPresets" type="text" placeholder="10,30,60" value="10,30,60" />
+          </div>
+          <div class="config-row">
+            <div class="field">
+              <label for="cfgBatMin">Pin 0% (V6, 2600–3300 mV)</label>
+              <input id="cfgBatMin" type="number" min="2600" max="3300" step="10" value="3000" />
+            </div>
+            <div class="field">
+              <label for="cfgBatMax">Pin 100% (V7, 2600–3300 mV)</label>
+              <input id="cfgBatMax" type="number" min="2600" max="3300" step="10" value="3300" />
+            </div>
+          </div>
+          <button type="button" class="btn-save-cfg" id="btnSaveConfig">Lưu cấu hình lên V5–V7</button>
+        </div>
+      </details>
+
+      <div class="log-box">
+        <span class="log-label">Log:</span>
+        <span id="latestLog">Chưa có dữ liệu</span>
+      </div>
+    </div>
+
+    <div class="col-right">
+      <section class="card history-card">
+        <div class="history-header">
+          <h2 class="section-title">Lịch sử bơm (30 lượt gần nhất)</h2>
+          <button type="button" class="btn-reload" id="btnReload">Tải lại</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Ngày</th>
+                <th>Giờ bật</th>
+                <th>Giờ tắt</th>
+                <th>Thời lượng</th>
+                <th>Nguồn</th>
+              </tr>
+            </thead>
+            <tbody id="historyBody">
+              <tr><td colspan="5" class="empty-msg">Đang tải lịch sử...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card console-card">
+        <div class="console-header">
+          <span class="section-title">Log kết quả</span>
+          <button type="button" class="btn-clear-log" id="btnClearLog">Xóa</button>
+        </div>
+        <div class="console-list" id="resultLogList"></div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      'use strict';
+
+      window.addEventListener('error', (e) => {
+        const where = e.filename ? ` @ ${String(e.filename).split('/').pop()}:${e.lineno}:${e.colno}` : '';
+        pushResultLog('error', `Lỗi JS: ${e.message}${where}`);
+        if (e.error && e.error.stack) {
+          const lines = String(e.error.stack).split('\n').slice(0, 4);
+          pushResultLog('error', lines.join(' | '));
+        }
+      });
+      window.addEventListener('unhandledrejection', (e) => {
+        const r = e.reason;
+        pushResultLog('error', `Promise lỗi: ${r && r.message ? r.message : r}`);
+        if (r && r.stack) {
+          const lines = String(r.stack).split('\n').slice(0, 4);
+          pushResultLog('error', lines.join(' | '));
+        }
+      });
+
+      async function step(name, fn) {
+        try {
+          const r = await fn();
+          pushResultLog('ok', `${name}: OK`);
+          return r;
+        } catch (err) {
+          pushResultLog('error', `${name}: ${err && err.message ? err.message : err}`);
+          if (err && err.stack) {
+            const lines = String(err.stack).split('\n').slice(0, 4);
+            pushResultLog('error', lines.join(' | '));
+          }
+          return null;
+        }
+      }
+
+      const DEFAULT_TIMER_PRESETS = [10, 30, 60];
+      const DS = {
+        PUMP_STATE: 0,
+        BAT_VOLT: 1,
+        BAT_PERCENT: 2,
+        LATEST_LOG: 3,
+        TIMER_MIN: 4,
+        TIMER_PRESETS: 5,
+        BAT_EMPTY_MV: 6,
+        BAT_FULL_MV: 7,
+        PUMP_HISTORY: 8
+      };
+      const MAX_RESULT_LOGS = 40;
+      const BUTTON_LOCK_MS = 1000;
+
+      const bridge = (typeof BlynkBridge !== 'undefined')
+        ? new BlynkBridge({ logEnabled: true, isOnErrorEnabled: true })
+        : {
+            isBridgeAvailable: false,
+            sendValue: () => {}, sendError: () => {}, log: () => {},
+            setCallbacks: () => {}, setOnErrorEnabled: () => {}, setLogging: () => {},
+            getValue: () => Promise.reject('no bridge'),
+            getValues: () => Promise.reject('no bridge'),
+            getDeviceInfo: () => Promise.reject('no bridge'),
+            getTheme: () => Promise.reject('no bridge'),
+          };
+
+      const state = {
+        pump: 0,
+        volt: null,
+        percent: null,
+        log: '',
+        timer: 0,
+        timerMax: 60,
+        presets: [10, 30, 60],
+        batEmptyMv: 3000,
+        batFullMv: 3300
+      };
+      let lockTimeoutId = null;
+
+      function fmtClock(ts) {
+        const d = new Date(ts || Date.now());
+        return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+      }
+
+      function pushResultLog(level, message) {
+        const list = document.getElementById('resultLogList');
+        if (!list) return;
+        const row = document.createElement('div');
+        row.className = `console-item ${level === 'error' ? 'is-error' : level === 'ok' ? 'is-ok' : ''}`;
+        row.textContent = `[${fmtClock()}] ${message}`;
+        list.prepend(row);
+        while (list.children.length > MAX_RESULT_LOGS) list.removeChild(list.lastElementChild);
+      }
+
+      function reportError(viMessage, err) {
+        const msg = `${viMessage}${err && err.message ? ` (${err.message})` : err ? ` (${err})` : ''}`;
+        try { bridge.log(msg); } catch (_) {}
+        pushResultLog('error', msg);
+        try { bridge.sendError(msg); } catch (_) {}
+      }
+
+      function parseHexRgb(hex) {
+        if (typeof hex !== 'string') return null;
+        const clean = hex.trim().replace('#', '');
+        if (clean.length !== 3 && clean.length !== 6) return null;
+        let full = clean;
+        if (clean.length === 3) {
+          full = clean.charAt(0) + clean.charAt(0) +
+                 clean.charAt(1) + clean.charAt(1) +
+                 clean.charAt(2) + clean.charAt(2);
+        }
+        const r = parseInt(full.slice(0, 2), 16);
+        const g = parseInt(full.slice(2, 4), 16);
+        const b = parseInt(full.slice(4, 6), 16);
+        return (isNaN(r) || isNaN(g) || isNaN(b)) ? null : { r, g, b };
+      }
+
+      function isHexColorDark(hex) {
+        const rgb = parseHexRgb(hex);
+        if (!rgb) return false;
+        return (0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b) < 60;
+      }
+
+      function toneDownAccentForDark(hex) {
+        const rgb = parseHexRgb(hex);
+        if (!rgb) return null;
+        return `rgb(${Math.round(rgb.r * 0.45)}, ${Math.round(rgb.g * 0.45)}, ${Math.round(rgb.b * 0.45)})`;
+      }
+
+      function applyTheme(theme) {
+        if (!theme) return;
+        const root = document.documentElement.style;
+        const c = theme.colors || theme;
+        const bg = c.background || c.bg || theme.backgroundColor;
+        const text = c.textPrimary || c.text || c.textColor;
+        const accent = c.primary || c.brand || c.accent;
+        const card = c.cardBackground || c.surface || c.secondaryBackground;
+        const subText = c.secondaryText || c.mutedText;
+        const border = c.border || c.divider;
+        const font = theme.primaryFont || theme.fontFamily;
+
+        const mode = String(theme.mode || theme.type || theme.theme || '').toLowerCase();
+        const isBlack = mode.indexOf('black') !== -1 || mode.indexOf('amoled') !== -1 || /^#0{3,6}$/i.test(String(bg || '').trim());
+        const isDark = !isBlack && (mode.indexOf('dark') !== -1 || isHexColorDark(bg));
+
+        document.body.classList.toggle('theme-black', isBlack);
+        document.body.classList.toggle('theme-dark', isDark);
+
+        if (bg) { root.setProperty('--bg', bg); root.setProperty('--bg-color', bg); }
+        if (text) {
+          root.setProperty('--text', text);
+          root.setProperty('--text-primary', text);
+          if (!isDark && !isBlack) root.setProperty('--bat-text', text);
+        }
+        if (accent) {
+          root.setProperty('--accent', accent);
+          root.setProperty('--accent-color', accent);
+          if (isDark || isBlack) {
+            const mutedHeader = toneDownAccentForDark(accent);
+            if (mutedHeader) root.setProperty('--header-bg', mutedHeader);
+          } else {
+            root.setProperty('--header-bg', accent);
+          }
+        }
+        if (card) root.setProperty('--card-bg', card);
+        if (subText) root.setProperty('--text-secondary', subText);
+        if (border) root.setProperty('--border-color', border);
+        if (font) root.setProperty('--font-family', font);
+
+        pushResultLog('ok', `Theme: ${isBlack ? 'black' : isDark ? 'dark' : 'light'}`);
+      }
+
+      function renderDeviceInfo(info) {
+        if (!info) return;
+        if (info.id === null) pushResultLog('error', 'Widget chưa gắn thiết bị (chọn thiết bị ở tab Testing)');
+        if (info.name) document.getElementById('deviceName').textContent = info.name;
+        const online = info.isOnline === true || info.online === true || String(info.status || '').toUpperCase() === 'ONLINE';
+        document.getElementById('connBadge').classList.toggle('online', online);
+        document.getElementById('connText').textContent = online ? 'Trực tuyến' : 'Ngoại tuyến';
+      }
+
+      function parsePresetList(raw) {
+        if (Array.isArray(raw)) raw = raw.join(',');
+        if (typeof raw !== 'string' && typeof raw !== 'number') return DEFAULT_TIMER_PRESETS.slice();
+        const parts = String(raw).split(/[,\s;]+/);
+        const nums = [];
+        for (let i = 0; i < parts.length; i++) {
+          const n = parseInt(parts[i].trim(), 10);
+          if (!isNaN(n) && n > 0 && n <= 120) nums.push(n);
+        }
+        nums.sort((a, b) => a - b);
+        const unique = [];
+        for (let i = 0; i < nums.length; i++) {
+          if (unique.length === 0 || unique[unique.length - 1] !== nums[i]) {
+            unique.push(nums[i]);
+          }
+        }
+        return unique.length ? unique : DEFAULT_TIMER_PRESETS.slice();
+      }
+
+      function clampThresholdMv(val, fallback) {
+        const n = parseInt(val, 10);
+        if (isNaN(n)) return fallback;
+        return Math.max(2600, Math.min(3300, n));
+      }
+
+      function computeBatteryPercent() {
+        if (state.percent !== null && state.percent !== '' && !isNaN(Number(state.percent))) {
+          return Math.max(0, Math.min(100, Math.round(Number(state.percent))));
+        }
+        if (state.volt !== null && state.volt !== '' && !isNaN(Number(state.volt))) {
+          const mv = Number(state.volt) <= 10 ? Number(state.volt) * 1000 : Number(state.volt);
+          const span = state.batFullMv - state.batEmptyMv;
+          if (span <= 0) return mv >= state.batFullMv ? 100 : 0;
+          return Math.max(0, Math.min(100, Math.round(((mv - state.batEmptyMv) / span) * 100)));
+        }
+        return null;
+      }
+
+      function getMaxPresetValue() {
+        let maxVal = state.timerMax || 0;
+        const list = Array.isArray(state.presets) ? state.presets : DEFAULT_TIMER_PRESETS;
+        for (let i = 0; i < list.length; i++) {
+          if (list[i] > maxVal) maxVal = list[i];
+        }
+        return maxVal;
+      }
+
+      function renderTimerButtons() {
+        const box = document.getElementById('timerBtnContainer');
+        const isOn = Number(state.pump) === 1;
+        box.innerHTML = '';
+        const list = Array.isArray(state.presets) && state.presets.length ? state.presets : DEFAULT_TIMER_PRESETS;
+        for (let idx = 0; idx < list.length; idx++) {
+          const min = list[idx];
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `btn-timer-${idx % 3}`;
+          btn.textContent = `${min} phút`;
+          btn.disabled = isOn;
+          btn.addEventListener('click', () => {
+            lockControlsTemporarily();
+            state.timerMax = min;
+            sendDatastream(DS.TIMER_MIN, min, `Không gửi được hẹn giờ ${min} phút`);
+          });
+          box.appendChild(btn);
+        }
+      }
+
+      function syncConfigInputs() {
+        const presetsEl = document.getElementById('cfgPresets');
+        const minEl = document.getElementById('cfgBatMin');
+        const maxEl = document.getElementById('cfgBatMax');
+        const list = Array.isArray(state.presets) ? state.presets : DEFAULT_TIMER_PRESETS;
+        if (document.activeElement !== presetsEl) presetsEl.value = list.join(',');
+        if (document.activeElement !== minEl) minEl.value = String(state.batEmptyMv);
+        if (document.activeElement !== maxEl) maxEl.value = String(state.batFullMv);
+      }
+
+      function renderAll() {
+        const isOn = Number(state.pump) === 1;
+        const mins = Math.max(0, Math.min(120, parseInt(state.timer, 10) || 0));
+
+        const card = document.getElementById('statusCard');
+        card.classList.toggle('is-on', isOn);
+        document.getElementById('statusText').textContent = isOn ? 'ĐANG BƠM' : 'ĐÃ TẮT';
+
+        const timerBox = document.getElementById('timerBox');
+        const timerText = document.getElementById('timerText');
+        const timerBar = document.getElementById('timerBar');
+
+        timerText.textContent = `Hẹn giờ: còn ${mins} phút`;
+        timerBox.classList.toggle('is-empty', mins <= 0);
+
+        const maxPreset = Math.max(getMaxPresetValue(), mins, 1);
+        const pctTimer = mins <= 0 ? 0 : Math.max(4, Math.min(100, Math.round((mins / maxPreset) * 100)));
+        timerBar.style.width = `${pctTimer}%`;
+
+        renderTimerButtons();
+        document.getElementById('btnStop').disabled = !(isOn || mins > 0);
+
+        const pct = computeBatteryPercent();
+        if (pct !== null) {
+          const bar = document.getElementById('batBar');
+          document.getElementById('batPercent').textContent = `${pct}%`;
+          bar.style.width = `${pct}%`;
+          bar.style.backgroundColor = pct >= 50 ? 'var(--status-on)' : pct >= 20 ? 'var(--warning)' : 'var(--danger)';
+        }
+
+        if (state.volt !== null && state.volt !== '' && !isNaN(Number(state.volt))) {
+          const v = Number(state.volt) > 10 ? Number(state.volt) / 1000 : Number(state.volt);
+          document.getElementById('batVoltage').textContent = `${v.toFixed(2)} V`;
+        }
+
+        document.getElementById('batRangeMeta').textContent =
+          `Ngưỡng pin: ${state.batEmptyMv}–${state.batFullMv} mV (V6/V7)`;
+
+        document.getElementById('latestLog').textContent = state.log ? String(state.log) : 'Chưa có nhật ký';
+        syncConfigInputs();
+      }
+
+      function applyDatastreamUpdate(index, value) {
+        switch (Number(index)) {
+          case DS.PUMP_STATE:
+            state.pump = Number(value) ? 1 : 0;
+            break;
+          case DS.BAT_VOLT:
+            state.volt = value;
+            break;
+          case DS.BAT_PERCENT:
+            state.percent = value;
+            break;
+          case DS.LATEST_LOG:
+            state.log = value;
+            break;
+          case DS.TIMER_MIN: {
+            const mins = Math.max(0, Math.min(120, parseInt(value, 10) || 0));
+            state.timer = mins;
+            if (mins > state.timerMax) state.timerMax = mins;
+            if (mins === 0) state.timerMax = getMaxPresetValue() || 60;
+            break;
+          }
+          case DS.TIMER_PRESETS:
+            state.presets = parsePresetList(value);
+            break;
+          case DS.BAT_EMPTY_MV:
+            state.batEmptyMv = clampThresholdMv(value, 3000);
+            break;
+          case DS.BAT_FULL_MV:
+            state.batFullMv = clampThresholdMv(value, 3300);
+            break;
+          case DS.PUMP_HISTORY:
+            renderHistory(parseHistory(value));
+            break;
+        }
+        renderAll();
+      }
+
+      function applyInitialValues(vals) {
+        if (!vals) return;
+        if (Array.isArray(vals)) {
+          for (let idx = 0; idx < vals.length; idx++) {
+            const item = vals[idx];
+            if (item && typeof item === 'object' && 'index' in item) {
+              applyDatastreamUpdate(item.index, item.value);
+            } else {
+              applyDatastreamUpdate(idx, item);
+            }
+          }
+        } else if (typeof vals === 'object') {
+          const keys = Object.keys(vals);
+          for (let i = 0; i < keys.length; i++) {
+            const k = keys[i];
+            const v = vals[k];
+            const val = (v && typeof v === 'object' && 'value' in v) ? v.value : v;
+            applyDatastreamUpdate(Number(k), val);
+          }
+        }
+      }
+
+      function lockControlsTemporarily() {
+        const el = document.getElementById('controlCard');
+        el.classList.add('btn-locked');
+        clearTimeout(lockTimeoutId);
+        lockTimeoutId = setTimeout(() => el.classList.remove('btn-locked'), BUTTON_LOCK_MS);
+      }
+
+      function sendDatastream(index, value, errMsg) {
+        try {
+          bridge.sendValue(index, value);
+          pushResultLog('ok', `Gửi V${index} = ${value}`);
+        } catch (err) {
+          reportError(errMsg, err);
+        }
+      }
+
+      function initButtons() {
+        renderTimerButtons();
+
+        document.getElementById('btnStop').addEventListener('click', () => {
+          lockControlsTemporarily();
+          sendDatastream(DS.TIMER_MIN, 0, 'Không hủy được hẹn giờ');
+          sendDatastream(DS.PUMP_STATE, 0, 'Không tắt được máy bơm');
+        });
+
+        document.getElementById('btnSaveConfig').addEventListener('click', () => {
+          const presets = parsePresetList(document.getElementById('cfgPresets').value);
+          const emptyMv = clampThresholdMv(document.getElementById('cfgBatMin').value, 3000);
+          const fullMv = clampThresholdMv(document.getElementById('cfgBatMax').value, 3300);
+
+          if (fullMv <= emptyMv) {
+            pushResultLog('error', 'Ngưỡng pin 100% (V7) phải lớn hơn pin 0% (V6)');
+            return;
+          }
+
+          const presetsStr = presets.join(',');
+          state.presets = presets;
+          state.batEmptyMv = emptyMv;
+          state.batFullMv = fullMv;
+          renderAll();
+
+          sendDatastream(DS.TIMER_PRESETS, presetsStr, 'Không lưu được V5');
+          sendDatastream(DS.BAT_EMPTY_MV, emptyMv, 'Không lưu được V6');
+          sendDatastream(DS.BAT_FULL_MV, fullMv, 'Không lưu được V7');
+        });
+
+        document.getElementById('btnClearLog').addEventListener('click', () => {
+          document.getElementById('resultLogList').innerHTML = '';
+        });
+
+        document.getElementById('btnReload').addEventListener('click', () => loadHistory());
+      }
+
+      const HISTORY_REASONS = { P: 'Phao', H: 'Hẹn giờ', N: 'Nút', D: 'Có điện lại' };
+
+      // V8: "DDMM,HHMM,HHMM,R;..." (mới nhất trước). Bỏ qua mục sai định dạng
+      function parseHistory(raw) {
+        const out = [];
+        if (typeof raw !== 'string') return out;
+        const items = raw.split(';');
+        for (let i = 0; i < items.length; i++) {
+          const m = /^(\d{2})(\d{2}),(\d{2})(\d{2}),(\d{2})(\d{2}),([PHND])$/.exec(items[i].trim());
+          if (!m) continue;
+          const startMin = Number(m[3]) * 60 + Number(m[4]);
+          let endMin = Number(m[5]) * 60 + Number(m[6]);
+          if (endMin < startMin) endMin += 24 * 60; // Qua nửa đêm
+          out.push({
+            date: `${m[1]}/${m[2]}`,
+            start: `${m[3]}:${m[4]}`,
+            end: `${m[5]}:${m[6]}`,
+            mins: endMin - startMin,
+            src: HISTORY_REASONS[m[7]]
+          });
+        }
+        return out;
+      }
+
+      function renderHistory(sessions) {
+        const tbody = document.getElementById('historyBody');
+        if (!sessions.length) {
+          tbody.innerHTML = `<tr><td colspan="5" class="empty-msg">Chưa có lượt bơm</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = sessions.map((s) => `<tr>
+            <td>${s.date}</td>
+            <td>${s.start}</td>
+            <td>${s.end}</td>
+            <td>${s.mins < 1 ? '< 1 phút' : s.mins + ' phút'}</td>
+            <td>${s.src}</td>
+          </tr>`).join('');
+      }
+
+      async function loadHistory() {
+        const btn = document.getElementById('btnReload');
+        btn.disabled = true;
+        try {
+          const v = await bridge.getValue(DS.PUMP_HISTORY);
+          const val = (v && typeof v === 'object' && 'value' in v) ? v.value : v;
+          applyDatastreamUpdate(DS.PUMP_HISTORY, val);
+        } catch (err) {
+          document.getElementById('historyBody').innerHTML = `<tr><td colspan="5" class="empty-msg">Không tải được lịch sử</td></tr>`;
+          reportError('Lỗi tải lịch sử bơm', err);
+        } finally {
+          btn.disabled = false;
+        }
+      }
+
+      try {
+        bridge.setCallbacks({
+          onValueUpdated: ({ index, value }) => {
+            try {
+              pushResultLog('info', `Nhận V${index} = ${value}`);
+              applyDatastreamUpdate(index, value);
+            } catch (err) {
+              reportError('Lỗi cập nhật dữ liệu thời gian thực', err);
+            }
+          },
+          onThemeUpdated: (theme) => {
+            pushResultLog('info', 'Sự kiện onThemeUpdated');
+            if (theme) applyTheme(theme);
+            else bridge.getTheme().then((t) => t && applyTheme(t)).catch(() => {});
+          },
+          onError: (message) => {
+            bridge.log('onError: ' + message);
+            pushResultLog('error', `onError: ${message}`);
+          }
+        });
+        pushResultLog('ok', 'setCallbacks: OK');
+      } catch (err) {
+        pushResultLog('error', `setCallbacks: ${err && err.message ? err.message : err}`);
+      }
+
+      async function init() {
+        initButtons();
+        if (bridge.isBridgeAvailable === false) {
+          document.getElementById('historyBody').innerHTML = `<tr><td colspan="5" class="empty-msg">Chưa kết nối BlynkBridge</td></tr>`;
+          pushResultLog('error', 'Không tìm thấy BlynkBridge');
+          return;
+        }
+
+        const theme = await step('getTheme', () => bridge.getTheme());
+        if (theme) applyTheme(theme);
+
+        const info = await step('getDeviceInfo', () => bridge.getDeviceInfo());
+        if (info) renderDeviceInfo(info);
+
+        const values = await step('getValues', () => bridge.getValues());
+        if (values && (Array.isArray(values) ? values.length > 0 : typeof values === 'object')) {
+          applyInitialValues(values);
+          pushResultLog('ok', 'Đã đọc giá trị ban đầu qua getValues()');
+        } else {
+          for (let idx = 0; idx <= 8; idx++) {
+            const v = await step(`getValue(${idx})`, () => bridge.getValue(idx));
+            if (v !== null && v !== undefined) {
+              const val = (typeof v === 'object' && 'value' in v) ? v.value : v;
+              applyDatastreamUpdate(idx, val);
+            }
+          }
+        }
+
+        await loadHistory(); // Chắc chắn có V8 dù getValues() không trả về
+      }
+
+      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+      else init();
+    })();
+  </script>
+</body>
+</html>

@@ -9,8 +9,10 @@ Hệ thống báo mực nước cho bơm. **Mạch gửi** (ở phao) chạy pin
 - CH32 chỉ cấp nguồn ESP-01S khi cần gửi (khóa PNP SS8550), ESP báo xong bằng chân ACK thì CH32 ngắt nguồn lại.
 - Gửi ESP-NOW có thử lại, quét kênh Wi-Fi khi mất kết nối, nhớ MAC và kênh của mạch nhận trong EEPROM.
 - Gói tin có mã khóa, kèm điện áp pin (đọc bằng ADC_VCC của ESP-01S, có bù offset).
-- Mạch nhận: bơm bật khi bồn cạn, tắt khi bồn đầy; có nút nhấn bật/tắt bơm tay (GPIO2).
-- Blynk: bật/tắt bơm từ điện thoại (V0), áp pin (V1), % pin (V2), nhật ký (V3).
+- Mạch nhận: bơm bật khi bồn cạn, tắt khi bồn đầy.
+- Bơm tay luôn theo hẹn giờ (không chạy vô hạn): nút trên tủ (GPIO2) nhấn ngắn cộng 10 phút, giữ 2 giây tắt; LED xanh (GPIO1/TX) nháy báo đã nhận nút.
+- Mất điện rồi có điện lại: tự bơm tiếp phần hẹn giờ còn lại, hoặc bơm tiếp nếu trước đó phao đang báo cạn.
+- Blynk + widget HTML (`blynk/pump-widget.html`): xem trạng thái, hẹn giờ 10/30/60 phút, chỉnh cấu hình, xem lịch sử 30 lượt bơm.
 - Cấu hình Wi-Fi bằng WiFiManager; có chế độ nạp OTA tạm khi không mang mạch nạp.
 
 ## Linh kiện
@@ -58,7 +60,32 @@ Mạch gửi:
 3. CH32 cấp nguồn cho ESP-01S. ESP đọc mức, đo pin, gửi ESP-NOW cho mạch nhận.
 4. Nhận được ACK từ mạch nhận, ESP kéo chân GPIO0 xuống LOW. CH32 thấy thì ngắt nguồn ESP và ngủ lại (quá 10 giây không ACK thì cưỡng bức ngắt).
 
-Mạch nhận: nhận gói, kiểm mã khóa, trả ACK, đóng relay khi bồn cạn, mở khi bồn đầy, rồi cập nhật Blynk. Nút nhấn hoặc Blynk V0 đảo bơm bằng tay; gói ESP-NOW tiếp theo từ phao sẽ ghi đè (chủ ý).
+Mạch nhận: nhận gói, kiểm mã khóa, trả ACK, đóng relay khi bồn cạn, mở khi bồn đầy, rồi cập nhật Blynk. Bơm tay (nút, widget, V0) luôn chạy theo hẹn giờ; phao báo cạn thì hủy hẹn giờ và chuyển sang bơm tự động.
+
+Virtual pin trên Blynk:
+
+| Pin | Kiểu | Nội dung |
+| :-- | :-- | :-- |
+| V0 | Integer 0–1 | Bơm tắt/bật. App gửi 1 = hẹn giờ mức lớn nhất, 0 = tắt |
+| V1 | Double | Áp pin phao (V) |
+| V2 | Integer | % pin (theo V6–V7) |
+| V3 | String | Dòng nhật ký mới nhất (Event `pump_log` lưu đủ trên Timeline) |
+| V4 | Integer 0–120 | Phút hẹn giờ còn lại. Gửi N để bơm N phút, 0 để tắt. Receiver cập nhật mỗi phút |
+| V5 | String | Các mức hẹn giờ, vd `10,30,60` (mức lớn nhất là giới hạn) |
+| V6 / V7 | Integer | Ngưỡng pin 0% / 100% (mV, 2600–3300) |
+| V8 | String | Lịch sử 30 lượt bơm: `DDMM,HHMM bật,HHMM tắt,Nguồn` cách nhau `;` (P phao, H hẹn giờ, N nút, D có điện lại) |
+
+Widget HTML gắn datastream theo đúng thứ tự V0 → V8. Không bật "Sync with latest server value" cho V0, V4: receiver tự đọc lại một lần khi có điện.
+
+## Hạn chế
+
+- **Phao là loại có trễ cơ khí (chốt ở hai mức):** phao chỉ báo khi nước chạm mức cạn và mức đầy. Ở mức nước giữa, phao vẫn giữ trạng thái "đầy" của lần trước, nên mạch không biết bồn đang ở đâu.
+  - **Tự bơm, tự tắt chỉ đúng cho một chu kỳ trọn vẹn:** bồn tụt tới mức cạn thì bơm bật, lên tới mức đầy thì bơm tắt.
+  - **Bơm tay khi bồn đang lưng chừng thì phao không tự tắt được** (không có cạnh "đầy" mới). Vì vậy bơm tay luôn phải hẹn giờ và tự hết giờ thì tắt. Chọn số phút theo lượng nước cần bơm: đo thực tế từ cạn đến đầy khoảng 66 phút, nên mức tối đa để 60 phút. Hẹn dư có thể tràn bồn.
+  - Muốn tự tắt đúng mức ở mọi lúc cần thêm cảm biến mực nước liên tục hoặc thêm phao, chưa làm vì hệ đã lắp và không muốn đưa điện vào nước.
+- **Mất điện:** receiver nhớ trạng thái qua Blynk (V0, V4). Mất mạng lúc có điện lại thì bơm để tắt cho an toàn. Thời gian mất điện không được bù vào hẹn giờ ngoài phần phút còn lại đã ghi lên V4 (sai lệch tối đa 1 phút).
+- **Gói Blynk free:** không lưu dữ liệu thô nên lịch sử tự ghi vào V8 (30 lượt). Lượt bơm bắt đầu khi receiver chưa có giờ (vài giây đầu sau khi bật nguồn) không được ghi.
+- **Chân TX dùng làm LED** nên receiver không in log ra cổng Serial.
 
 ## Chạy thực tế
 

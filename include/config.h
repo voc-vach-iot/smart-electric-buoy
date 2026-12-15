@@ -76,6 +76,13 @@ typedef struct struct_message
 
 #define BUTTON_PIN 2              // Nút nhấn nối GND, dùng pull-up nội. KHÔNG giữ nút khi cấp nguồn (GPIO2 là chân strapping)
 #define BUTTON_DEBOUNCE_MS 50
+#define BUTTON_ADD_MINUTES   10   // Mỗi lần nhấn nút cộng thêm bấy nhiêu phút hẹn giờ
+#define BUTTON_HOLD_STOP_MS  2000 // Giữ nút đủ lâu thì tắt bơm (nhấn ngắn hơn = cộng giờ)
+#define LED_PIN 1                 // LED xanh trên ESP-01 (chân TX, sáng khi LOW). Dùng làm LED nên tắt Serial
+#define LED_ADD_MS  300           // Nháy ngắn: nhấn cộng giờ thành công
+#define LED_STOP_MS 1000          // Sáng dài: giữ nút tắt bơm
+#define DEFAULT_TIMER_MAX    60   // Số phút hẹn giờ tối đa mặc định (khi V5 rỗng/sai)
+#define HISTORY_MAX         30   // Số lượt bơm tối đa lưu ở lịch sử V8
 
 
 // --- CHẾ ĐỘ NẠP TẠM QUA OTA (chỉ bật khi build với -D OTA_ENABLE) ---
