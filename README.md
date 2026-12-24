@@ -138,7 +138,7 @@ Hai điểm trong firmware CH32 để giữ dòng ngủ thấp:
 | V6 | Integer | app -> thiết bị | mV ứng với 0% pin (2600-3300, nhỏ hơn V7) |
 | V7 | Integer | app -> thiết bị | mV ứng với 100% pin (2600-3300, lớn hơn V6) |
 | V8 | String | thiết bị -> app | Lịch sử các lượt bơm (tối đa 30); chỉ đọc lại một lần sau khi có điện |
-| V9 | String | thiết bị -> app | Bộ đếm log của phao: `wake,noack,fail,float,last` |
+| V9 | String | thiết bị -> app | Bộ đếm log của phao: `wake=N,noack=N,fail=N,float=N,last=can\|day\|logs\|?` |
 | V10 | String | thiết bị -> app | Phiên bản firmware receiver |
 | V11 | Integer 0/1 | app -> thiết bị | Nút "Kiểm tra cập nhật" (nhấn = 1, receiver tự đặt về 0) |
 | V12 | String | thiết bị -> app | Phiên bản firmware sender và CH32, dạng `sender v2 / ch32 v1` (`ch32 ?` khi CH32 chạy firmware cũ chưa báo phiên bản) |
