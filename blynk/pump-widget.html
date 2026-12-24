@@ -452,6 +452,36 @@
       font-size: 11.5px;
     }
 
+    /* Thẻ thiết bị: phiên bản, kiểm tra cập nhật, bộ đếm logs (V9–V12) */
+    .device-card { flex-shrink: 0; display: flex; flex-direction: column; gap: 10px; }
+    .device-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .device-header .section-title { margin-bottom: 0; }
+    .btn-ota {
+      min-height: 34px;
+      padding: 5px 12px;
+      font-size: 12px;
+      border-radius: 999px;
+      background-color: var(--btn-20);
+      flex-shrink: 0;
+    }
+    .btn-ota.is-pending { opacity: 0.6; pointer-events: none; }
+    .ver-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    .ver-item {
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      padding: 6px 8px;
+      min-width: 0;
+    }
+    .ver-label { font-size: 11px; font-weight: 700; color: var(--text-secondary); }
+    .ver-value { font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ota-status { font-size: 11.5px; color: var(--text-secondary); min-height: 16px; }
+    .ota-status:empty { display: none; }
+    .ota-status.is-pending { color: var(--accent-color); font-weight: 700; }
+    .stats-table { min-width: 0; }
+    .stats-table td { padding: 6px 4px; }
+    .stats-table td:last-child { text-align: right; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .stats-table td:first-child { color: var(--text-secondary); white-space: normal; }
+
     .empty-msg { text-align: center !important; color: var(--text-secondary); padding: 18px 6px !important; }
   </style>
 </head>
@@ -547,6 +577,31 @@
         </div>
       </section>
 
+      <section class="card device-card" id="deviceCard">
+        <div class="device-header">
+          <h2 class="section-title">Thiết bị</h2>
+          <button type="button" class="btn-ota" id="btnOtaCheck">Kiểm tra cập nhật</button>
+        </div>
+        <div class="ver-grid">
+          <div class="ver-item"><div class="ver-label">Receiver</div><div class="ver-value" id="verReceiver">—</div></div>
+          <div class="ver-item"><div class="ver-label">Sender</div><div class="ver-value" id="verSender">—</div></div>
+          <div class="ver-item"><div class="ver-label">CH32</div><div class="ver-value" id="verCh32">—</div></div>
+        </div>
+        <div class="ota-status" id="otaStatus"></div>
+        <div>
+          <div class="section-title">Bộ đếm logs của phao (V9)</div>
+          <table class="stats-table">
+            <tbody>
+              <tr><td>Số lần thức</td><td id="logWake">—</td></tr>
+              <tr><td>ESP không trả lời</td><td id="logNoack">—</td></tr>
+              <tr><td>Gửi lỗi</td><td id="logFail">—</td></tr>
+              <tr><td>Lỗi phao</td><td id="logFloat">—</td></tr>
+              <tr><td>Lý do thức gần nhất</td><td id="logLast">—</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       <section class="card console-card">
         <div class="console-header">
           <span class="section-title">Log kết quả</span>
@@ -603,8 +658,14 @@
         TIMER_PRESETS: 5,
         BAT_EMPTY_MV: 6,
         BAT_FULL_MV: 7,
-        PUMP_HISTORY: 8
+        PUMP_HISTORY: 8,
+        BUOY_LOGS: 9,
+        VER_RECEIVER: 10,
+        OTA_CHECK: 11,
+        VER_SENDER_CH32: 12
       };
+      const MAX_DS_INDEX = 12;
+      const OTA_PENDING_TIMEOUT_MS = 60000;
       const MAX_RESULT_LOGS = 40;
       const BUTTON_LOCK_MS = 1000;
 
@@ -629,9 +690,14 @@
         timerMax: 60,
         presets: [10, 30, 60],
         batEmptyMv: 3000,
-        batFullMv: 3300
+        batFullMv: 3300,
+        buoyLogs: '',
+        verReceiver: '',
+        verSenderCh32: '',
+        otaPending: false
       };
       let lockTimeoutId = null;
+      let otaTimeoutId = null;
 
       function fmtClock(ts) {
         const d = new Date(ts || Date.now());
@@ -842,6 +908,71 @@
         syncConfigInputs();
       }
 
+      const DASH = '—';
+      const LOG_LAST_LABELS = { can: 'Phao cạn', day: 'Phao đầy', logs: 'Gửi logs', '?': 'Không rõ' };
+
+      function cleanStr(v) {
+        if (v === null || v === undefined) return '';
+        return String(v).trim();
+      }
+
+      // V9: "wake=N,noack=N,fail=N,float=N,last=can|day|logs|?" (chấp nhận cả dạng không có khóa theo thứ tự đó)
+      function parseBuoyLogs(raw) {
+        const out = { wake: null, noack: null, fail: null, float: null, last: null };
+        const keys = ['wake', 'noack', 'fail', 'float', 'last'];
+        const str = cleanStr(raw);
+        if (!str) return out;
+        const parts = str.split(',');
+        for (let i = 0; i < parts.length; i++) {
+          const p = parts[i].trim();
+          const eq = p.indexOf('=');
+          const key = eq >= 0 ? p.slice(0, eq).trim().toLowerCase() : keys[i];
+          const val = eq >= 0 ? p.slice(eq + 1).trim() : p;
+          if (!key || !(key in out) || !val) continue;
+          if (key === 'last') out.last = val;
+          else if (/^\d+$/.test(val)) out[key] = Number(val);
+        }
+        return out;
+      }
+
+      // V12: "sender v2 / ch32 v1" ("ch32 ?" khi CH32 cũ)
+      function parseSenderCh32(raw) {
+        const str = cleanStr(raw);
+        const s = /sender\s*([^\s\/]+)/i.exec(str);
+        const c = /ch32\s*([^\s\/]+)/i.exec(str);
+        return { sender: s ? s[1] : '', ch32: c ? c[1] : '' };
+      }
+
+      function setOtaPending(pending, msg) {
+        state.otaPending = pending;
+        clearTimeout(otaTimeoutId);
+        if (pending) {
+          otaTimeoutId = setTimeout(() => setOtaPending(false, 'Hết thời gian chờ, receiver chưa phản hồi'), OTA_PENDING_TIMEOUT_MS);
+        }
+        const btn = document.getElementById('btnOtaCheck');
+        const st = document.getElementById('otaStatus');
+        btn.classList.toggle('is-pending', pending);
+        btn.textContent = pending ? 'Đang kiểm tra...' : 'Kiểm tra cập nhật';
+        st.classList.toggle('is-pending', pending);
+        st.textContent = msg || '';
+      }
+
+      function renderDeviceCard() {
+        const recv = cleanStr(state.verReceiver);
+        document.getElementById('verReceiver').textContent = recv || DASH;
+        const sc = parseSenderCh32(state.verSenderCh32);
+        document.getElementById('verSender').textContent = sc.sender || DASH;
+        document.getElementById('verCh32').textContent = sc.ch32 || DASH;
+
+        const lg = parseBuoyLogs(state.buoyLogs);
+        const num = (n) => (n === null ? DASH : String(n));
+        document.getElementById('logWake').textContent = num(lg.wake);
+        document.getElementById('logNoack').textContent = num(lg.noack);
+        document.getElementById('logFail').textContent = num(lg.fail);
+        document.getElementById('logFloat').textContent = num(lg.float);
+        document.getElementById('logLast').textContent = lg.last === null ? DASH : (LOG_LAST_LABELS[lg.last] || lg.last);
+      }
+
       function applyDatastreamUpdate(index, value) {
         switch (Number(index)) {
           case DS.PUMP_STATE:
@@ -875,8 +1006,21 @@
           case DS.PUMP_HISTORY:
             renderHistory(parseHistory(value));
             break;
+          case DS.BUOY_LOGS:
+            state.buoyLogs = value;
+            break;
+          case DS.VER_RECEIVER:
+            state.verReceiver = value;
+            break;
+          case DS.VER_SENDER_CH32:
+            state.verSenderCh32 = value;
+            break;
+          case DS.OTA_CHECK:
+            if (state.otaPending && !Number(value)) setOtaPending(false, `Đã kiểm tra lúc ${fmtClock()}`);
+            break;
         }
         renderAll();
+        renderDeviceCard();
       }
 
       function applyInitialValues(vals) {
@@ -952,6 +1096,12 @@
         });
 
         document.getElementById('btnReload').addEventListener('click', () => loadHistory());
+
+        document.getElementById('btnOtaCheck').addEventListener('click', () => {
+          if (state.otaPending) return;
+          setOtaPending(true, 'Đang chờ receiver kiểm tra bản mới...');
+          sendDatastream(DS.OTA_CHECK, 1, 'Không gửi được lệnh kiểm tra cập nhật (V11)');
+        });
       }
 
       const HISTORY_REASONS = { P: 'Phao', H: 'Hẹn giờ', N: 'Nút', D: 'Có điện lại' };
@@ -1035,6 +1185,7 @@
 
       async function init() {
         initButtons();
+        renderDeviceCard();
         if (bridge.isBridgeAvailable === false) {
           document.getElementById('historyBody').innerHTML = `<tr><td colspan="5" class="empty-msg">Chưa kết nối BlynkBridge</td></tr>`;
           pushResultLog('error', 'Không tìm thấy BlynkBridge');
@@ -1052,7 +1203,7 @@
           applyInitialValues(values);
           pushResultLog('ok', 'Đã đọc giá trị ban đầu qua getValues()');
         } else {
-          for (let idx = 0; idx <= 8; idx++) {
+          for (let idx = 0; idx <= MAX_DS_INDEX; idx++) {
             const v = await step(`getValue(${idx})`, () => bridge.getValue(idx));
             if (v !== null && v !== undefined) {
               const val = (typeof v === 'object' && 'value' in v) ? v.value : v;

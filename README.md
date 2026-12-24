@@ -12,7 +12,7 @@ Hệ thống báo mực nước cho bơm. **Mạch gửi** (ở phao) chạy pin
 - Mạch nhận: bơm bật khi bồn cạn, tắt khi bồn đầy.
 - Bơm tay luôn theo hẹn giờ (không chạy vô hạn): nút trên tủ (GPIO2) nhấn ngắn cộng 10 phút, giữ 2 giây tắt; LED xanh (GPIO1/TX) nháy báo đã nhận nút.
 - Mất điện rồi có điện lại: tự bơm tiếp phần hẹn giờ còn lại, hoặc bơm tiếp nếu trước đó phao đang báo cạn.
-- Blynk + widget HTML (`blynk/pump-widget.html`): xem trạng thái, hẹn giờ 10/30/60 phút, chỉnh cấu hình, xem lịch sử 30 lượt bơm.
+- Blynk + widget HTML (`blynk/pump-widget.html`): xem trạng thái, hẹn giờ 10/30/60 phút, chỉnh cấu hình, xem lịch sử 30 lượt bơm, phiên bản firmware, kiểm tra cập nhật và bộ đếm logs của phao.
 - Cấu hình Wi-Fi bằng WiFiManager; có chế độ nạp OTA tạm khi không mang mạch nạp.
 
 ## Linh kiện
