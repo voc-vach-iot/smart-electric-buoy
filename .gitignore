@@ -5,3 +5,4 @@
 __pycache__/
 include/secrets.h
 secrets.ini
+logs/

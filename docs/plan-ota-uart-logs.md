@@ -1,0 +1,30 @@
+# Kế hoạch: công suất phát, UART CH32↔ESP, logs, OTA
+
+## Đã chốt
+- Đo công suất phát: chỉ so năng lượng mỗi lần thức (mJ) và VCC thấp nhất, không tính gửi lại/ACK lỗi.
+- 2 chân CH32↔ESP chuyển sang UART:
+  - Pin1 (PD6) → RX ESP: USART phần cứng (remap TX ra PD6; kiểm lại datasheet).
+  - Pin3 (PA2) ← GPIO0 ESP: serial mềm (PA2 không có USART).
+- Mã lệnh 1 byte. CH32→ESP: 0x01 cạn, 0x02 đầy, 0x03 chế độ logs, 0x04+N byte bộ đếm. ESP→CH32: 0xA1 xong, 0xA2 lỗi gửi, 0xA3 đang OTA (giữ nguồn).
+- Logs: bộ đếm trong RAM CH32, gửi kèm gói ESP-NOW → receiver → Blynk. Dự phòng: nối tắt 2 chân phao 2–3 s rồi thả → ESP phát softAP xem logs ~3 phút. Đóng cả 2 quá 10 s = lỗi phao, không bật ESP.
+- OTA receiver và sender: tải từ GitHub Releases (`version.json` + `.bin`) bằng `ESPhttpUpdate`.
+- OTA CH32: updater ~2 KB ở đầu flash chương trình (không dùng vùng BOOT vì phải reset làm thả nổi chân nguồn ESP). App gọi thẳng vào updater, không reset; updater kiểm CRC rồi nhảy sang app. Updater nạp lần đầu qua SWIO, không bao giờ bị ghi đè.
+
+## Checklist
+- [x] 1. Đo năng lượng mỗi lần thức theo mức phát 0/5/10/15/17/20.5 dBm (`-D SENDER_TX_POWER_DBM=`). Receiver đã đặt 20.5. Kết quả 24/12: mọi mức ~93–96 mJ/lần thức, khác nhau < 3% (trong sai số) → chốt sender 20.5 dBm. Công cụ: tools/measure_tx_power.py --sweep.
+- [x] 2. UART CH32↔ESP + mã lệnh 1 byte (CH32 + sender).
+- [x] 3. Bộ đếm logs CH32, gửi kèm ESP-NOW, hiện trên Blynk.
+- [x] 4. Chế độ logs bằng nối tắt 2 chân phao + softAP. Nhánh `feat/logs-mode` bd5bd07 (từ 159a50d). CH32 4988→8148 B (2,3 KB do chia 64 bit trong ch32v003_power khi bật AWU), sender 434947 B. Chưa test phần cứng.
+- [x] 5. OTA receiver từ GitHub. Nhánh `feat/ota-github` (01cc0b1).
+- [x] 6. OTA sender từ GitHub (receiver báo cờ, CH32 giữ nguồn qua 0xA3). Nhánh `feat/ota-sender` (4e93392, 2e47c6c ngưỡng 3200 mV, 159a50d template ở portal + README chân ảo).
+- [x] 7. Updater CH32 + OTA CH32 qua sender (code xong, chưa test phần cứng).
+  - [x] 7a. Updater + bố cục flash + giao thức nạp. Nhánh `feat/ch32-updater` 319c542. Updater 1948/2048 B, app ở 0x800, metadata trang cuối 0x3FC0. Tài liệu `docs/ch32-updater.md`. Chưa test phần cứng.
+  - [x] 7b. App gọi updater (0xA4), sender tải ch32.bin vào flash 0xF7000 rồi đẩy sang, chế độ cứu, receiver so phiên bản; OTA nén gzip receiver/sender. Nhánh `feat/ch32-ota` 2a3b501 (= bd5bd07 + 319c542 + 7b). tools/ch32_boot_sim.py ĐẠT. Kích thước: app CH32 8296 B, sender 442 KB (gz 325 KB), receiver 490 KB (gz 354 KB).
+
+- Bước 2–3 nằm ở branch `worktree-agent-aa066279a9cddb127` (commit 62d3551), chưa merge vào main.
+
+- Chuỗi nhánh 62d3551 → 01cc0b1 → 4e93392 → 2e47c6c → 159a50d chờ gộp main sau khi Hiếu commit thay đổi dở trên main.
+- Chưa test phần cứng: portal/template, OTA thật, remap PD6, serial mềm khi WiFi chạy, heap TLS.
+- Chờ Hiếu: sửa phép chia 64 bit ở `ch32v003_power.c:69` (repo thư viện riêng, cần push) để bớt ~2,3 KB flash CH32.
+- Việc tiếp: test phần cứng theo thứ tự (1) nạp ch32_full.bin, app chạy như cũ, dòng ngủ; (2) chế độ logs; (3) OTA receiver .gz; (4) OTA sender; (5) OTA CH32 trọn luồng + rút pin giữa chừng → chế độ cứu. Nạp receiver trước sender. Datastream V12 đổi sang String.
+- Nhánh cuối để gộp main: `feat/ch32-ota` (chứa toàn bộ chuỗi từ 62d3551).
