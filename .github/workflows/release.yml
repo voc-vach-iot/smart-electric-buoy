@@ -24,7 +24,8 @@ jobs:
       - name: Build
         env:
           PLATFORMIO_BUILD_FLAGS: -D RELEASE_BUILD
-        run: pio run -e esp01s_receiver_uart -e esp01s_sender_uart -e ch32v003_power_manager
+        # ch32v003_updater phải build trước app để có ch32_full.bin (ch32v003_extra_scripts.py)
+        run: pio run -e esp01s_receiver_uart -e esp01s_sender_uart -e ch32v003_updater -e ch32v003_power_manager
       - name: Kiểm tra .bin không chứa giá trị mẫu của secrets
         run: |
           # Lấy mọi chuỗi trong dấu nháy kép của secrets.example.h; bất kỳ chuỗi nào lọt vào .bin là lỗi
@@ -49,7 +50,10 @@ jobs:
           ver() { grep -E "^#define FW_VERSION_$1\b" include/fw_version.h | awk '{print $3}'; }
           cp .pio/build/esp01s_receiver_uart/firmware.bin out/receiver.bin
           cp .pio/build/esp01s_sender_uart/firmware.bin out/sender.bin
+          # ch32.bin: ảnh app (link ở 0x0800) cho OTA qua sender -> updater
           cp .pio/build/ch32v003_power_manager/firmware.bin out/ch32.bin
+          # ch32_full.bin: updater + app (16 KB) cho người nạp SWIO lần đầu: minichlink -w ch32_full.bin flash -b
+          python tools/ch32_combine.py .pio/build/ch32v003_updater/firmware.bin out/ch32.bin out/ch32_full.bin
           echo "{\"receiver\":$(ver RECEIVER),\"sender\":$(ver SENDER),\"ch32\":$(ver CH32)}" > out/version.json
           cat out/version.json
       - name: Đăng release
@@ -59,4 +63,5 @@ jobs:
             out/receiver.bin
             out/sender.bin
             out/ch32.bin
+            out/ch32_full.bin
             out/version.json
