@@ -18,8 +18,6 @@
       --text-secondary: #475569;
       --border-color: #cbd5e1;
       --accent-color: var(--accent);
-      --header-bg: var(--accent-color);
-      --header-text: #ffffff;
       --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 
       --status-on: #16a34a;
@@ -46,8 +44,6 @@
       --card-bg: #141923;
       --text-secondary: #94a3b8;
       --border-color: #263042;
-      --header-bg: #163244;
-      --header-text: #e2f1f8;
       --status-on: #15803d;
       --status-off: #334155;
       --btn-10: #0369a1;
@@ -71,8 +67,6 @@
       --card-bg: #0d0f12;
       --text-secondary: #a1a1aa;
       --border-color: #22262e;
-      --header-bg: #102430;
-      --header-text: #e4e4e7;
       --status-on: #166534;
       --status-off: #27272a;
       --btn-10: #075985;
@@ -109,60 +103,6 @@
       padding: 10px;
       min-height: 100vh;
     }
-
-    .header {
-      width: 100%;
-      max-width: 1120px;
-      margin: 0 auto 10px;
-      background-color: var(--header-bg);
-      color: var(--header-text);
-      border: 1.5px solid var(--border-color);
-      border-radius: var(--radius);
-      padding: 10px 12px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      min-width: 0;
-      flex-wrap: wrap;
-    }
-
-    .header-left {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      min-width: 0;
-    }
-
-    .device-name {
-      font-weight: 800;
-      font-size: 15px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      min-width: 0;
-    }
-
-    .conn-badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 12px;
-      font-weight: 700;
-      padding: 4px 10px;
-      border-radius: 999px;
-      background-color: rgba(255, 255, 255, 0.16);
-      flex-shrink: 0;
-    }
-
-    .conn-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background-color: #cbd5e1;
-    }
-
-    .conn-badge.online .conn-dot { background-color: #4ade80; }
 
     .layout {
       display: grid;
@@ -516,15 +456,6 @@
   </style>
 </head>
 <body>
-  <header class="header">
-    <div class="header-left">
-      <div class="device-name" id="deviceName">Máy bơm nước</div>
-    </div>
-    <div class="conn-badge" id="connBadge">
-      <span class="conn-dot"></span>
-      <span id="connText">Ngoại tuyến</span>
-    </div>
-  </header>
 
   <main class="layout">
     <div class="col-left">
@@ -746,12 +677,7 @@
         return (0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b) < 60;
       }
 
-      function toneDownAccentForDark(hex) {
-        const rgb = parseHexRgb(hex);
-        if (!rgb) return null;
-        return `rgb(${Math.round(rgb.r * 0.45)}, ${Math.round(rgb.g * 0.45)}, ${Math.round(rgb.b * 0.45)})`;
-      }
-
+      const USE_BLYNK_COLORS = false;
       function applyTheme(theme) {
         if (!theme) return;
         const root = document.documentElement.style;
@@ -771,6 +697,8 @@
         document.body.classList.toggle('theme-black', isBlack);
         document.body.classList.toggle('theme-dark', isDark);
 
+        // Chỉ lấy sáng/tối từ Blynk, giữ màu và font của bản thiết kế. Đổi true để dùng màu thương hiệu Blynk
+        if (!USE_BLYNK_COLORS) { pushResultLog('ok', `Theme: ${isBlack ? 'black' : isDark ? 'dark' : 'light'}`); return; }
         if (bg) { root.setProperty('--bg', bg); root.setProperty('--bg-color', bg); }
         if (text) {
           root.setProperty('--text', text);
@@ -780,12 +708,6 @@
         if (accent) {
           root.setProperty('--accent', accent);
           root.setProperty('--accent-color', accent);
-          if (isDark || isBlack) {
-            const mutedHeader = toneDownAccentForDark(accent);
-            if (mutedHeader) root.setProperty('--header-bg', mutedHeader);
-          } else {
-            root.setProperty('--header-bg', accent);
-          }
         }
         if (card) root.setProperty('--card-bg', card);
         if (subText) root.setProperty('--text-secondary', subText);
@@ -798,10 +720,6 @@
       function renderDeviceInfo(info) {
         if (!info) return;
         if (info.id === null) pushResultLog('error', 'Widget chưa gắn thiết bị (chọn thiết bị ở tab Testing)');
-        if (info.name) document.getElementById('deviceName').textContent = info.name;
-        const online = info.isOnline === true || info.online === true || String(info.status || '').toUpperCase() === 'ONLINE';
-        document.getElementById('connBadge').classList.toggle('online', online);
-        document.getElementById('connText').textContent = online ? 'Trực tuyến' : 'Ngoại tuyến';
       }
 
       function parsePresetList(raw) {
