@@ -27,7 +27,7 @@
 - Đã gộp main: merge 3fed318 (feat/ch32-ota), trước đó commit thay đổi dở của Hiếu (492f98d LED nháy số phút, 859be64 TX power, 3504d9e widget, b3776d8 tools/kế hoạch).
 
 ## Đợt 2 (25/12)
-- [ ] 8. Link ESP→CH32 dùng Serial1 phần cứng ở GPIO2 (đổi dây từ GPIO0), TX GPIO1 để debug. Nhánh `feat/link-v2` (worktree `.claude/worktrees/link-v2`).
-- [ ] 9. Lệnh 0xA5: OTA sender xong → CH32 tắt/bật lại ESP → cập nhật CH32 ngay trong cùng lần thức. Cùng nhánh `feat/link-v2`.
+- [x] 8. Link ESP→CH32 dùng Serial1 phần cứng ở GPIO2 (đổi dây từ GPIO0), TX GPIO1 để debug. Nhánh `feat/link-v2` 915f681. ROM ESP in log boot 74880 ra GPIO2 → CH32 bỏ qua 200 ms đầu, 0xA4 phải tới 2 lần. Sender 438→432 KB.
+- [ ] 9. Lệnh 0xA5. LỖI TRÊN MAIN: lệnh eboot chép ảnh OTA nằm ở RTC memory, cắt nguồn là mất → OTA sender không bao giờ áp dụng. Sửa: 0xA5 = ESP tự restart mềm, CH32 giữ nguồn, im lặng trong lúc eboot chép, lệnh phải tới 2 lần. Đang làm trên `feat/link-v2`.
 - [x] 10. Widget Blynk: thẻ thiết bị V9–V12 (f9f5d0c, đã gộp main). Chưa thử trong app Blynk: nút V11 có nhả ngay khi receiver đặt về 0 không (nếu không thì nhả sau 60 s).
 - [ ] 11. Thư viện ch32v003_power: bỏ chia 64 bit (chờ Hiếu chốt cách làm).
