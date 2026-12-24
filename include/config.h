@@ -7,6 +7,7 @@
 
 #define WIFI_CHANNEL 6
 #include "link_protocol.h"
+#include "fw_version.h"
 #include "secrets.h" // SECRET_KEY, WIFI_SSID, WIFI_PASS, OTA_*, BLYNK_* (chép từ secrets.example.h)
 #define RTC_ADDR 64
 
@@ -89,6 +90,13 @@ typedef struct struct_message
 #define LED_STOP_MS 1000          // Sáng dài: giữ nút tắt bơm
 #define DEFAULT_TIMER_MAX    60   // Số phút hẹn giờ tối đa mặc định (khi V5 rỗng/sai)
 #define HISTORY_MAX         30   // Số lượt bơm tối đa lưu ở lịch sử V8
+
+// --- OTA kéo firmware từ GitHub Releases ---
+#define FW_VERSION          FW_VERSION_RECEIVER
+#define VPIN_FW_VERSION     V10   // Receiver đẩy FW_VERSION lên đây
+#define VPIN_CHECK_UPDATE   V11   // Nút Blynk "Kiểm tra cập nhật" (nhấn = 1)
+#define UPDATE_CHECK_INTERVAL_MS (6UL * 60 * 60 * 1000)
+#define UPDATE_BASE_URL "https://github.com/voc-vach-iot/smart-electric-buoy/releases/latest/download/"
 
 
 // --- CHẾ ĐỘ NẠP TẠM QUA OTA (chỉ bật khi build với -D OTA_ENABLE) ---

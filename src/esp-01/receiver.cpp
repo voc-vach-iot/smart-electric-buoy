@@ -6,6 +6,9 @@
 #endif
 #include <ESP8266WiFi.h>
 #include <espnow.h>
+#include <ESP8266HTTPClient.h>
+#include <ESP8266httpUpdate.h>
+#include <WiFiClientSecureBearSSL.h>
 #define BLYNK_MAX_SENDBYTES 1024 // Đủ chứa chuỗi lịch sử V8 (30 lượt)
 #include <BlynkSimpleEsp8266.h>
 #include <WidgetRTC.h>
@@ -355,6 +358,80 @@ static void startNetworkServices()
 }
 #endif
 
+// --- OTA từ GitHub Releases ---
+static volatile bool updateRequested = false;
+static uint32_t lastUpdateCheckMs = 0;
+static int latestSenderVersion = 0; // Từ version.json, dành cho bước OTA sender
+static int latestCh32Version = 0;
+
+static void logUpdate(const String& msg)
+{
+    if (Blynk.connected()) Blynk.virtualWrite(V3, getTimeString() + msg + "\n");
+}
+
+// Lấy số nguyên của khóa trong JSON phẳng {"receiver":N,...}; -1 nếu không có
+static int jsonInt(const String& json, const char* key)
+{
+    const int k = json.indexOf(String("\"") + key + "\"");
+    if (k < 0) return -1;
+    const int c = json.indexOf(':', k);
+    if (c < 0) return -1;
+    return json.substring(c + 1).toInt();
+}
+
+static void setupTlsClient(BearSSL::WiFiClientSecure& client)
+{
+    client.setInsecure();
+    // GitHub không hỗ trợ MFLN: probe thất bại thì dùng bộ đệm RX 16 KB (cần ~20 KB heap trống)
+    if (!client.probeMaxFragmentLength("github.com", 443, 1024))
+        client.setBufferSizes(16384, 512);
+}
+
+static void checkForUpdate()
+{
+    if (WiFi.status() != WL_CONNECTED) return;
+    lastUpdateCheckMs = millis();
+
+    String json;
+    {
+        BearSSL::WiFiClientSecure client;
+        setupTlsClient(client);
+        HTTPClient http;
+        http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+        http.setTimeout(10000);
+        if (!http.begin(client, UPDATE_BASE_URL "version.json")) return;
+        const int code = http.GET();
+        if (code == HTTP_CODE_OK) json = http.getString();
+        else logUpdate("⚠ Kiểm tra cập nhật lỗi HTTP " + String(code));
+        http.end();
+    }
+    if (!json.length()) return;
+
+    const int rv = jsonInt(json, "receiver");
+    latestSenderVersion = max(jsonInt(json, "sender"), 0);
+    latestCh32Version = max(jsonInt(json, "ch32"), 0);
+    if (rv <= FW_VERSION)
+    {
+        logUpdate("✔ Receiver đã mới nhất (v" + String(FW_VERSION) + ")");
+        return;
+    }
+
+    logUpdate("⬇ Cập nhật receiver v" + String(FW_VERSION) + " -> v" + String(rv));
+    Blynk.run(); // Đẩy log đi trước khi dừng mạng một lúc
+    esp_now_unregister_recv_cb();
+
+    BearSSL::WiFiClientSecure client;
+    setupTlsClient(client);
+    ESPhttpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    ESPhttpUpdate.rebootOnUpdate(true);
+    const t_httpUpdate_return ret = ESPhttpUpdate.update(client, UPDATE_BASE_URL "receiver.bin");
+
+    // Thành công thì đã reboot; tới đây là lỗi hoặc không có bản mới
+    esp_now_register_recv_cb(OnDataRecv);
+    logUpdate(ret == HTTP_UPDATE_NO_UPDATES ? "⚠ Không có bản cập nhật"
+                                            : "❌ Cập nhật lỗi: " + ESPhttpUpdate.getLastErrorString());
+}
+
 // Khởi tạo ESP-NOW (dùng chung cho cả hai chế độ)
 static void initEspNow()
 {
@@ -484,9 +561,16 @@ BLYNK_WRITE(V7)
     if (v >= BATTERY_CRITICAL && v <= BATTERY_MAX && v > batteryEmptyMv) batteryFullMv = v;
 }
 
+// Nút Blynk "Kiểm tra cập nhật": chỉ đặt cờ, việc nặng làm ở loop()
+BLYNK_WRITE(VPIN_CHECK_UPDATE)
+{
+    if (param.asInt() == 1) updateRequested = true;
+}
+
 BLYNK_CONNECTED()
 {
     rtc.begin();
+    Blynk.virtualWrite(VPIN_FW_VERSION, FW_VERSION);
     // Cấu hình luôn sync lại; trạng thái bơm (V4, V0) chỉ khôi phục một lần sau khi có điện
     if (!restoreDone)
     {
@@ -584,6 +668,15 @@ void loop()
         Blynk.run();
     }
 #endif
+
+    // Kiểm tra cập nhật: theo yêu cầu từ Blynk hoặc mỗi 6 giờ (không chạy khi vừa khôi phục trạng thái bơm)
+    if (!restoring && Blynk.connected() &&
+        (updateRequested || millis() - lastUpdateCheckMs >= UPDATE_CHECK_INTERVAL_MS))
+    {
+        updateRequested = false;
+        checkForUpdate();
+        Blynk.virtualWrite(VPIN_CHECK_UPDATE, 0);
+    }
 
     // GIẢM NHIỆT CPU: Cho CPU nghỉ 1ms mỗi lượt lặp (RF vẫn nhận sóng bình thường)
     delay(1);

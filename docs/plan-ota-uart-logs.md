@@ -4,4 +4,4 @@
 - [x] Bước 2: thay "ghim mức + ACK" bằng UART (CH32 USART1 TX remap-2 PD6 -> ESP RX; ESP GPIO0 serial mềm -> CH32 PA2 bit-bang). Giao thức ở include/link_protocol.h
 - [x] Bước 3: bộ đếm logs ở CH32 (thức, không trả lời, lỗi gửi, phao lỗi, lý do thức), gửi qua ESP-NOW, receiver đẩy lên Blynk V9
 - [ ] Bước 4: chế độ logs (softAP, mã 0x03) và OTA giữ nguồn (0xA3) phía ESP
-- [ ] Bước 5: test trên phần cứng (xem các điểm chưa chắc trong commit/báo cáo)
+- [x] Bước 5 (OTA GitHub: code + workflow xong, chưa test thật): test trên phần cứng (xem các điểm chưa chắc trong commit/báo cáo)

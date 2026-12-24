@@ -1,0 +1,46 @@
+# Khi đẩy tag v* (vd v1.0.0): build firmware, tạo version.json, đăng release assets
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('platformio.ini', 'base_config.ini') }}
+      - run: pip install platformio
+      - name: Tạo secrets từ GitHub Actions secrets
+        env:
+          SECRETS_H: ${{ secrets.SECRETS_H }}
+          SECRETS_INI: ${{ secrets.SECRETS_INI }}
+        run: |
+          printf '%s\n' "$SECRETS_H" > include/secrets.h
+          printf '%s\n' "$SECRETS_INI" > secrets.ini
+      - name: Build
+        run: pio run -e esp01s_receiver_uart -e esp01s_sender_uart -e ch32v003_power_manager
+      - name: Gom file release
+        run: |
+          mkdir out
+          ver() { grep -E "^#define FW_VERSION_$1\b" include/fw_version.h | awk '{print $3}'; }
+          cp .pio/build/esp01s_receiver_uart/firmware.bin out/receiver.bin
+          cp .pio/build/esp01s_sender_uart/firmware.bin out/sender.bin
+          cp .pio/build/ch32v003_power_manager/firmware.bin out/ch32.bin
+          echo "{\"receiver\":$(ver RECEIVER),\"sender\":$(ver SENDER),\"ch32\":$(ver CH32)}" > out/version.json
+          cat out/version.json
+      - name: Đăng release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/receiver.bin
+            out/sender.bin
+            out/ch32.bin
+            out/version.json

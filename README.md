@@ -124,3 +124,15 @@ Hai điểm trong firmware CH32 để giữ dòng ngủ thấp:
 - `include/user_config.h`: chân và thời gian lọc phao của CH32.
 - `base_config.ini`: tốc độ nạp, host OTA (`upload_port`, trùng `OTA_HOSTNAME`).
 - Mạch nhận lần đầu: kết nối vào Wi-Fi do WiFiManager phát ra để nhập SSID và mật khẩu nhà.
+
+## OTA qua GitHub Releases
+
+Receiver tự kiểm tra `version.json` mỗi 6 giờ (hoặc nhấn nút Blynk V11) và tự nạp `receiver.bin` nếu số `receiver` lớn hơn `FW_VERSION_RECEIVER`. Phiên bản hiện tại hiển thị ở V10.
+
+Phát hành: tăng số trong `include/fw_version.h`, commit, gắn tag `v*` rồi đẩy tag lên GitHub. Workflow `.github/workflows/release.yml` build và đăng `receiver.bin`, `sender.bin`, `ch32.bin`, `version.json`.
+
+GitHub Actions secrets cần tạo (Settings > Secrets and variables > Actions):
+- `SECRETS_H`: nguyên nội dung file `include/secrets.h` (theo `secrets.example.h`).
+- `SECRETS_INI`: nguyên nội dung file `secrets.ini` (theo `secrets.example.ini`).
+
+Lưu ý: `secrets.h` được biên dịch vào firmware nằm trong release công khai, nên SSID, mật khẩu Wi-Fi và token Blynk sẽ lộ. Nên dùng giá trị riêng cho bản release.
