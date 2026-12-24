@@ -7,6 +7,13 @@
 #include <SoftwareSerial.h>
 #include <EEPROM.h>
 #include <user_interface.h>
+#include <ESP8266HTTPClient.h>
+#include <ESP8266httpUpdate.h>
+#include <WiFiClientSecureBearSSL.h>
+
+#ifdef RELEASE_BUILD
+uint32_t g_secretKey = 0; // Nạp từ EEPROM (bản build local đã ghi sẵn), xem loadSecretKey()
+#endif
 
 ADC_MODE(ADC_VCC);
 
@@ -23,6 +30,8 @@ namespace
 static ConfigData sysConfig;
 static struct_message myData;
 static volatile bool deliverySuccess = false;
+static volatile bool otaOrdered = false; // DATA_ACK có kèm lệnh OTA
+static ota_message otaInfo;
 static uint8_t broadcastMac[] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 // Lưu config vào EEPROM (Tránh ghi lặp dữ liệu cũ)
@@ -84,6 +93,23 @@ static bool loadConfigFromEEPROM()
 // ReSharper disable once CppParameterNeverUsed => Dù có thể không dùng hết các tham số, nhưng phải giữ nguyên để đăng ký callback
 static void OnDataRecv(uint8_t* mac, uint8_t* incomingData, const uint8_t len)
 {
+    // DATA_ACK kèm lệnh OTA dùng struct ota_message (dài hơn); còn lại là struct_message
+    if (len == sizeof(ota_message))
+    {
+        ota_message o;
+        memcpy(&o, incomingData, sizeof(o));
+        if (o.key != SECRET_KEY || o.msg_type != DATA_ACK) return;
+        if (o.ota)
+        {
+            o.ssid[sizeof(o.ssid) - 1] = 0;
+            o.pass[sizeof(o.pass) - 1] = 0;
+            memcpy(&otaInfo, &o, sizeof(o));
+            otaOrdered = true;
+        }
+        memcpy(sysConfig.mac, mac, 6);
+        deliverySuccess = true;
+        return;
+    }
     if (len != sizeof(struct_message)) return;
 
     struct_message inMsg;
@@ -223,11 +249,88 @@ static void ackGotFrame()
     }
 }
 
+// Giữ nguồn: mỗi 0xA3 CH32 gia hạn lại ESP_OTA_TIMEOUT_MS (120 s) tính từ lúc nhận
+static void holdPower()
+{
+    static unsigned long last = 0;
+    if (last == 0 || millis() - last >= SENDER_OTA_HOLD_MS)
+    {
+        linkTx.write(LINK_ESP_OTA_HOLD);
+        last = millis() | 1;
+    }
+    EspClass::wdtFeed();
+}
+
+// Tới đây gói trạng thái phao ĐÃ được receiver ACK. Kết nối Wi-Fi của receiver, tải sender.bin từ GitHub.
+// Thành công: ghi flash xong, báo xong để CH32 cắt nguồn, bản mới chạy ở lần thức sau. Lỗi: 0xA2 (CH32 cắt nguồn)
+[[noreturn]] static void runOtaThenShutdown()
+{
+    DBG_PRINTF("Dbg: OTA order, SSID=%s CH=%d\n", otaInfo.ssid, otaInfo.channel);
+    holdPower();
+    esp_now_deinit();
+    WiFi.mode(WIFI_STA);
+    WiFi.begin(otaInfo.ssid, otaInfo.pass, otaInfo.channel);
+
+    const unsigned long start = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - start < SENDER_WIFI_TIMEOUT_MS)
+    {
+        holdPower();
+        delay(50);
+    }
+    if (WiFi.status() != WL_CONNECTED)
+    {
+        DBG_PRINTLN("Dbg: OTA Wi-Fi timeout");
+        finishAndShutdown(LINK_ESP_SEND_FAIL);
+    }
+
+    BearSSL::WiFiClientSecure client;
+    client.setInsecure();
+    // GitHub không hỗ trợ MFLN: probe thất bại thì dùng bộ đệm RX 16 KB (cần ~20 KB heap trống)
+    if (!client.probeMaxFragmentLength("github.com", 443, 1024))
+        client.setBufferSizes(16384, 512);
+    holdPower();
+
+    ESPhttpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    ESPhttpUpdate.rebootOnUpdate(false); // Tự báo CH32 trước khi tắt, không reboot (CH32 đã ngừng lặp khung nên reboot sẽ báo lỗi)
+    ESPhttpUpdate.onProgress([](int, int) { holdPower(); });
+    const t_httpUpdate_return ret = ESPhttpUpdate.update(client, UPDATE_BASE_URL "sender.bin");
+    DBG_PRINTF("Dbg: OTA result %d\n", ret);
+    finishAndShutdown(ret == HTTP_UPDATE_OK ? LINK_ESP_DONE : LINK_ESP_SEND_FAIL);
+}
+
+// Gói trạng thái đã được ACK: có lệnh OTA thì cập nhật, không thì báo xong
+[[noreturn]] static void onStatusAcked()
+{
+    if (otaOrdered) runOtaThenShutdown();
+    finishAndShutdown(LINK_ESP_DONE);
+}
+
+// Nạp mã chung SECRET_KEY khi RELEASE_BUILD; build local thì ghi mã vào EEPROM để bản release (OTA) dùng lại
+static void syncSecretKey()
+{
+    EEPROM.begin(EEPROM_SIZE);
+    uint8_t magic = EEPROM.read(EEPROM_KEY_ADDR);
+    uint32_t stored = 0;
+    EEPROM.get(EEPROM_KEY_ADDR + 1, stored);
+#ifdef RELEASE_BUILD
+    g_secretKey = magic == EEPROM_MAGIC ? stored : 0;
+#else
+    if (magic != EEPROM_MAGIC || stored != SECRET_KEY)
+    {
+        EEPROM.write(EEPROM_KEY_ADDR, EEPROM_MAGIC);
+        EEPROM.put(EEPROM_KEY_ADDR + 1, static_cast<uint32_t>(SECRET_KEY));
+        EEPROM.commit();
+    }
+#endif
+    EEPROM.end();
+}
+
 void setup()
 {
     // Serial phần cứng nhận khung từ CH32 (RX = GPIO3). Debug in chung cổng này (TX = GPIO1)
     Serial.begin(LINK_BAUD_CH32_TO_ESP, SERIAL_8N1, SERIAL_FULL);
     linkTx.begin(LINK_BAUD_ESP_TO_CH32);
+    syncSecretKey();
 
     // Giảm công suất RF để tiết kiệm pin
     WiFi.setOutputPower(SENDER_TX_POWER_DBM);
@@ -245,6 +348,8 @@ void setup()
     if (avg > BATTERY_MAX) avg = BATTERY_MAX;
     if (avg < BATTERY_CRITICAL) avg = BATTERY_CRITICAL;
     myData.battery_voltage = avg;
+    myData.vcc_mv = vcc_acc / 8; // VCC thô để receiver quyết định OTA
+    myData.fw_version = FW_VERSION_SENDER;
     DBG_PRINTF("Dbg: VCC = %d mV\n", myData.battery_voltage);
 
     WiFi.mode(WIFI_STA);
@@ -295,7 +400,7 @@ void setup()
                     if (deliverySuccess)
                     {
                         DBG_PRINTLN("Dbg: Quick send SUCCESS! ACK received.");
-                        finishAndShutdown(LINK_ESP_DONE);
+                        onStatusAcked();
                     }
                     yield();
                     EspClass::wdtFeed();
@@ -332,7 +437,7 @@ void setup()
                         if (deliverySuccess)
                         {
                             DBG_PRINTLN("Dbg: DATA_SEND after scan SUCCESS!");
-                            finishAndShutdown(LINK_ESP_DONE);
+                            onStatusAcked();
                         }
                         yield();
                     }

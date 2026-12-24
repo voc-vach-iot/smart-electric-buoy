@@ -6,9 +6,22 @@
 // #define DEBUG_MODE 
 
 #define WIFI_CHANNEL 6
+// Nơi đăng release (receiver.bin, sender.bin, version.json)
+#define UPDATE_BASE_URL "https://github.com/voc-vach-iot/smart-electric-buoy/releases/latest/download/"
 #include "link_protocol.h"
 #include "fw_version.h"
+#ifdef RELEASE_BUILD
+// Bản release công khai: KHÔNG include secrets.h. Mã chung SECRET_KEY là biến chạy, nạp từ EEPROM
+// (receiver: nhập ở portal WiFiManager; sender: bản build local ghi sẵn vào EEPROM, OTA không xóa EEPROM)
+#include <stdint.h>
+// Template ID/tên của Blynk chỉ là định danh mẫu (vô dụng nếu thiếu token), Blynk bắt buộc có lúc biên dịch
+#define BLYNK_TEMPLATE_ID "TMPL6QbOGoFWt"
+#define BLYNK_TEMPLATE_NAME "Bơm điện thông minh"
+extern uint32_t g_secretKey;
+#define SECRET_KEY g_secretKey
+#else
 #include "secrets.h" // SECRET_KEY, WIFI_SSID, WIFI_PASS, OTA_*, BLYNK_* (chép từ secrets.example.h)
+#endif
 #define RTC_ADDR 64
 
 enum MessageType
@@ -38,7 +51,26 @@ typedef struct struct_message
     uint16_t log_noack;       // Số lần ESP không trả lời CH32
     uint16_t log_fail;        // Số lần ESP báo lỗi gửi
     uint16_t log_float;       // Số lần cả 2 phao cùng đóng
+    // OTA sender: sender báo phiên bản + VCC chưa bị giới hạn (battery_voltage đã kẹp tối đa BATTERY_MAX)
+    uint16_t fw_version;      // FW_VERSION_SENDER
+    uint16_t vcc_mv;          // VCC đo thô (mV)
 } struct_message;
+
+// DATA_ACK có kèm lệnh OTA (dùng thay struct_message khi có bản sender mới). Hai trường đầu giống struct_message.
+// RỦI RO: SSID/mật khẩu Wi-Fi gửi PLAINTEXT qua ESP-NOW unicast, ai nghe được gói này (rất gần, đúng lúc có update)
+// đọc được mật khẩu. Chấp nhận vì chỉ gửi khi có update và OTA_RESEND_COOLDOWN_MS giới hạn tần suất.
+typedef struct ota_message
+{
+    uint32_t key;
+    uint8_t msg_type;   // DATA_ACK
+    uint8_t ota;        // 1 = cập nhật firmware ngay
+    uint8_t channel;    // Kênh router
+    char ssid[33];
+    char pass[65];
+} ota_message;
+
+#define OTA_MIN_VCC_MV         3600 // Chỉ OTA khi VCC sender >= mức này (theo yêu cầu; lưu ý VCC sau HT7333 thường chỉ ~3300)
+#define OTA_RESEND_COOLDOWN_MS (60UL * 60 * 1000) // Receiver không ra lệnh OTA lại trong khoảng này (tránh vòng lặp khi OTA lỗi)
 
 #define BATTERY_MAX      3300 // Điện áp sau ổn áp (hoặc pin đã vơi)
 #define BATTERY_WARNING  2800 // Mức nên báo về điện thoại để đi sạc
@@ -66,6 +98,11 @@ typedef struct struct_message
 #define RETRY_DELAY_MS          5     // Khoảng nghỉ giữa các lần thử lại (ms)
 #define CHANNEL_SETTLE_DELAY_MS 1     // Thời gian chờ sau khi đổi Channel Wi-Fi (ms)
 #define SHUTDOWN_DELAY_MS       50    // Thời gian giữ chân ACK trước khi tắt hoàn toàn (ms)
+
+// --- OTA sender (kéo sender.bin từ GitHub qua Wi-Fi do receiver gửi) ---
+#define EEPROM_KEY_ADDR         16    // Lưu SECRET_KEY (magic 1 byte + 4 byte) cho bản RELEASE_BUILD
+#define SENDER_WIFI_TIMEOUT_MS  20000
+#define SENDER_OTA_HOLD_MS      20000 // Gửi lại 0xA3 mỗi chừng này để CH32 giữ nguồn (mỗi 0xA3 gia hạn lại 120 s)
 #endif
 
 // Định nghĩa chân cắm cho Receiver
@@ -95,8 +132,9 @@ typedef struct struct_message
 #define FW_VERSION          FW_VERSION_RECEIVER
 #define VPIN_FW_VERSION     V10   // Receiver đẩy FW_VERSION lên đây
 #define VPIN_CHECK_UPDATE   V11   // Nút Blynk "Kiểm tra cập nhật" (nhấn = 1)
+#define VPIN_SENDER_VERSION V12   // Receiver đẩy phiên bản firmware sender (lấy từ gói ESP-NOW)
 #define UPDATE_CHECK_INTERVAL_MS (6UL * 60 * 60 * 1000)
-#define UPDATE_BASE_URL "https://github.com/voc-vach-iot/smart-electric-buoy/releases/latest/download/"
+#define EEPROM_CFG_SIZE     64    // Receiver (bản WiFiManager): token Blynk + mã chung lưu EEPROM
 
 
 // --- CHẾ ĐỘ NẠP TẠM QUA OTA (chỉ bật khi build với -D OTA_ENABLE) ---

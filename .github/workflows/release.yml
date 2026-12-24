@@ -18,15 +18,31 @@ jobs:
           path: ~/.platformio
           key: pio-${{ hashFiles('platformio.ini', 'base_config.ini') }}
       - run: pip install platformio
-      - name: Tạo secrets từ GitHub Actions secrets
-        env:
-          SECRETS_H: ${{ secrets.SECRETS_H }}
-          SECRETS_INI: ${{ secrets.SECRETS_INI }}
-        run: |
-          printf '%s\n' "$SECRETS_H" > include/secrets.h
-          printf '%s\n' "$SECRETS_INI" > secrets.ini
+      # Bản release công khai: KHÔNG chứa bí mật. Wi-Fi, token Blynk, mã chung do người dùng nhập ở portal WiFiManager (lưu flash)
+      - name: Tạo secrets.ini rỗng (chỉ để PlatformIO đọc được cấu hình)
+        run: cp secrets.example.ini secrets.ini
       - name: Build
+        env:
+          PLATFORMIO_BUILD_FLAGS: -D RELEASE_BUILD
         run: pio run -e esp01s_receiver_uart -e esp01s_sender_uart -e ch32v003_power_manager
+      - name: Kiểm tra .bin không chứa giá trị mẫu của secrets
+        run: |
+          # Lấy mọi chuỗi trong dấu nháy kép của secrets.example.h; bất kỳ chuỗi nào lọt vào .bin là lỗi
+          bad=0
+          for v in $(grep -o '"[^"]*"' include/secrets.example.h | tr -d '"' | sort -u); do
+            for f in receiver sender; do
+              if strings .pio/build/esp01s_${f}_uart/firmware.bin | grep -qF -- "$v"; then
+                echo "LỖI: $f.bin chứa chuỗi '$v'"; bad=1
+              fi
+            done
+          done
+          # Không được còn gợi ý secrets.h thật
+          for f in receiver sender; do
+            if strings .pio/build/esp01s_${f}_uart/firmware.bin | grep -qE 'BLYNK_AUTH_TOKEN|OTA_PASSWORD|WIFI_PASS'; then
+              echo "LỖI: $f.bin chứa tên khóa secrets"; bad=1
+            fi
+          done
+          exit $bad
       - name: Gom file release
         run: |
           mkdir out

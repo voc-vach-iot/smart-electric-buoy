@@ -10,6 +10,7 @@
 #include <ESP8266httpUpdate.h>
 #include <WiFiClientSecureBearSSL.h>
 #define BLYNK_MAX_SENDBYTES 1024 // Đủ chứa chuỗi lịch sử V8 (30 lượt)
+#include <EEPROM.h>
 #include <BlynkSimpleEsp8266.h>
 #include <WidgetRTC.h>
 #include <TimeLib.h>
@@ -19,12 +20,67 @@
 
 static WidgetRTC rtc;
 
+#ifdef RELEASE_BUILD
+#ifdef OTA_ENABLE
+#error "RELEASE_BUILD không dùng chung với OTA_ENABLE (OTA_ENABLE cần Wi-Fi/token cứng từ secrets.h)"
+#endif
+uint32_t g_secretKey = 0; // Nạp từ EEPROM (portal WiFiManager)
+#endif
+
+// --- Cấu hình lưu EEPROM (bản WiFiManager): token Blynk (+ mã chung SECRET_KEY với bản RELEASE_BUILD) ---
+// Build local: nếu EEPROM chưa có thì lấy mặc định từ secrets.h rồi lưu lại. RELEASE_BUILD: không có mặc định nào, nhập ở portal
+#ifndef OTA_ENABLE
+#define CFG_MAGIC 0xB7
+struct CfgData
+{
+    uint8_t magic;
+    char token[40]; // Token Blynk (32 ký tự)
+    char key[12];   // SECRET_KEY dạng chuỗi số (chỉ dùng với RELEASE_BUILD)
+};
+static CfgData cfg;
+static bool blynkConfigured = false;
+
+static void saveCfg()
+{
+    cfg.magic = CFG_MAGIC;
+    EEPROM.begin(EEPROM_CFG_SIZE);
+    EEPROM.put(0, cfg);
+    EEPROM.commit();
+    EEPROM.end();
+}
+
+static void loadCfg()
+{
+    EEPROM.begin(EEPROM_CFG_SIZE);
+    EEPROM.get(0, cfg);
+    EEPROM.end();
+    if (cfg.magic != CFG_MAGIC)
+    {
+        memset(&cfg, 0, sizeof(cfg));
+#ifndef RELEASE_BUILD
+        strncpy(cfg.token, BLYNK_AUTH_TOKEN, sizeof(cfg.token) - 1);
+        saveCfg();
+#endif
+    }
+    cfg.token[sizeof(cfg.token) - 1] = 0;
+    cfg.key[sizeof(cfg.key) - 1] = 0;
+#ifdef RELEASE_BUILD
+    g_secretKey = strtoul(cfg.key, nullptr, 0);
+#endif
+}
+#endif
+
 // --- CÁC BIẾN LƯU TRẠNG THÁI VÀ BỘ ĐỆM ESP-NOW ---
 static struct_message pendingMsg;
 static uint8_t pendingMac[6];
 static volatile bool hasPendingData = false;
 
 static bool pumpOn = false;
+
+// OTA sender: phiên bản mới nhất (từ version.json) và mốc lần ra lệnh gần nhất
+static int latestSenderVersion = 0;
+static uint32_t lastSenderOtaOrderMs = 0; // 0 = chưa từng ra lệnh
+static void logUpdate(const String& msg);
 
 // Chế độ bơm: TẮT / theo phao (cạn thì bơm) / hẹn giờ
 enum PumpMode : uint8_t { MODE_OFF, MODE_FLOAT, MODE_TIMER };
@@ -222,11 +278,30 @@ static void handleEspNowData()
             esp_now_add_peer(pendingMac, ESP_NOW_ROLE_COMBO, ch, nullptr, 0);
         }
 
-        // PHẢN HỒI ACK TỨC THÌ
-        struct_message res;
-        res.key = SECRET_KEY;
-        res.msg_type = DATA_ACK;
-        esp_now_send(pendingMac, reinterpret_cast<uint8_t*>(&res), sizeof(res));
+        // PHẢN HỒI ACK TỨC THÌ. Có bản sender mới và VCC đủ thì ACK kèm lệnh OTA + Wi-Fi hiện tại (plaintext, xem config.h)
+        const bool orderOta = latestSenderVersion > pendingMsg.fw_version &&
+            pendingMsg.vcc_mv >= OTA_MIN_VCC_MV && WiFi.status() == WL_CONNECTED &&
+            (lastSenderOtaOrderMs == 0 || millis() - lastSenderOtaOrderMs >= OTA_RESEND_COOLDOWN_MS);
+        if (orderOta)
+        {
+            ota_message o;
+            memset(&o, 0, sizeof(o));
+            o.key = SECRET_KEY;
+            o.msg_type = DATA_ACK;
+            o.ota = 1;
+            o.channel = WiFi.channel();
+            strncpy(o.ssid, WiFi.SSID().c_str(), sizeof(o.ssid) - 1);
+            strncpy(o.pass, WiFi.psk().c_str(), sizeof(o.pass) - 1);
+            esp_now_send(pendingMac, reinterpret_cast<uint8_t*>(&o), sizeof(o));
+            lastSenderOtaOrderMs = millis() | 1;
+        }
+        else
+        {
+            struct_message res;
+            res.key = SECRET_KEY;
+            res.msg_type = DATA_ACK;
+            esp_now_send(pendingMac, reinterpret_cast<uint8_t*>(&res), sizeof(res));
+        }
 
         // Điều khiển Relay: phao báo cạn -> bơm theo phao (xóa hẹn giờ); đầy -> tắt
         if (pendingMsg.status == 1)
@@ -250,6 +325,11 @@ static void handleEspNowData()
             const long percentage = map(pendingMsg.battery_voltage, batteryEmptyMv, batteryFullMv, 0, 100);
             const uint8_t battery_percentage = constrain(percentage, 0, 100);
             Blynk.virtualWrite(V2, battery_percentage);
+
+            Blynk.virtualWrite(VPIN_SENDER_VERSION, pendingMsg.fw_version);
+            if (orderOta)
+                logUpdate("⬆ Ra lệnh cập nhật sender v" + String(pendingMsg.fw_version) + " -> v" + String(latestSenderVersion) +
+                          " (VCC " + String(pendingMsg.vcc_mv) + " mV)");
 
             // V9: bộ đếm logs từ CH32 (thức / ESP không trả lời / lỗi gửi / phao lỗi / lý do thức gần nhất)
             if (pendingMsg.log_valid)
@@ -361,7 +441,6 @@ static void startNetworkServices()
 // --- OTA từ GitHub Releases ---
 static volatile bool updateRequested = false;
 static uint32_t lastUpdateCheckMs = 0;
-static int latestSenderVersion = 0; // Từ version.json, dành cho bước OTA sender
 static int latestCh32Version = 0;
 
 static void logUpdate(const String& msg)
@@ -603,6 +682,7 @@ void setup()
     // Khi STA đã nối router thì kênh do router quyết định, ép kênh sẽ làm rớt Wi-Fi
     if (WiFi.status() != WL_CONNECTED) wifi_set_channel(WIFI_CHANNEL);
 #else
+    loadCfg();
     WiFi.mode(WIFI_AP_STA);
 
     const String apName = "Voc-Vach-IoT-Phao-" + String(EspClass::getChipId(), HEX);
@@ -613,7 +693,37 @@ void setup()
     WiFiManager wm;
     wm.setConfigPortalTimeout(180);
 
-    if (wm.autoConnect(apName.c_str()))
+    WiFiManagerParameter pToken("blynk", "Blynk token", cfg.token, 33);
+    wm.addParameter(&pToken);
+#ifdef RELEASE_BUILD
+    WiFiManagerParameter pKey("key", "Ma chung SECRET_KEY (so, vd 0x1234ABCD; trung voi mach gui)", cfg.key, 11);
+    wm.addParameter(&pKey);
+    const bool needSetup = !cfg.token[0] || !cfg.key[0];
+#else
+    const bool needSetup = !cfg.token[0];
+#endif
+
+    // Thiếu token (hoặc mã chung) thì mở thẳng portal dù Wi-Fi đã lưu, để nhập cấu hình
+    const bool connected = needSetup ? wm.startConfigPortal(apName.c_str()) : wm.autoConnect(apName.c_str());
+
+    // Portal vừa lưu giá trị mới thì ghi EEPROM
+    bool dirty = false;
+    if (pToken.getValue()[0] && strcmp(pToken.getValue(), cfg.token) != 0)
+    {
+        strncpy(cfg.token, pToken.getValue(), sizeof(cfg.token) - 1);
+        dirty = true;
+    }
+#ifdef RELEASE_BUILD
+    if (pKey.getValue()[0] && strcmp(pKey.getValue(), cfg.key) != 0)
+    {
+        strncpy(cfg.key, pKey.getValue(), sizeof(cfg.key) - 1);
+        g_secretKey = strtoul(cfg.key, nullptr, 0);
+        dirty = true;
+    }
+#endif
+    if (dirty) saveCfg();
+
+    if (connected)
     {
         // 1. GIẢM NHIỆT: Tắt Access Point, chuyển hẳn sang Client
         WiFi.softAPdisconnect(true);
@@ -625,7 +735,11 @@ void setup()
         // 3. GIẢM NHIỆT: Hạ công suất phát Wi-Fi xuống 17.5 dBm vừa đủ mát
         WiFi.setOutputPower(17.5);
 
-        Blynk.config(BLYNK_AUTH_TOKEN);
+        if (cfg.token[0])
+        {
+            Blynk.config(cfg.token);
+            blynkConfigured = true;
+        }
         setSyncInterval(10 * 60);
     }
 
@@ -663,7 +777,7 @@ void loop()
     }
 #else
     // Run Blynk
-    if (WiFi.status() == WL_CONNECTED)
+    if (blynkConfigured && WiFi.status() == WL_CONNECTED)
     {
         Blynk.run();
     }

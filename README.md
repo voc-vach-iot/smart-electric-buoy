@@ -131,8 +131,18 @@ Receiver tự kiểm tra `version.json` mỗi 6 giờ (hoặc nhấn nút Blynk 
 
 Phát hành: tăng số trong `include/fw_version.h`, commit, gắn tag `v*` rồi đẩy tag lên GitHub. Workflow `.github/workflows/release.yml` build và đăng `receiver.bin`, `sender.bin`, `ch32.bin`, `version.json`.
 
-GitHub Actions secrets cần tạo (Settings > Secrets and variables > Actions):
-- `SECRETS_H`: nguyên nội dung file `include/secrets.h` (theo `secrets.example.h`).
-- `SECRETS_INI`: nguyên nội dung file `secrets.ini` (theo `secrets.example.ini`).
+Bản release (build với `-D RELEASE_BUILD`) KHÔNG chứa bí mật nào, nên không cần tạo Actions secrets. Wi-Fi, token Blynk và mã chung `SECRET_KEY` do người dùng nhập ở portal WiFiManager rồi lưu trong flash (EEPROM), nên OTA không làm mất.
 
-Lưu ý: `secrets.h` được biên dịch vào firmware nằm trong release công khai, nên SSID, mật khẩu Wi-Fi và token Blynk sẽ lộ. Nên dùng giá trị riêng cho bản release.
+Nhập token Blynk (receiver):
+1. Lần đầu (hoặc khi chưa có token), mạch tự phát Wi-Fi `Voc-Vach-IoT-Phao-xxxx`. Kết nối vào, mở trang cấu hình.
+2. Chọn Wi-Fi nhà, nhập `Blynk token` và `Ma chung SECRET_KEY` (cùng số với mạch gửi, vd `0x1234ABCD`), bấm Save.
+3. Build local (không `RELEASE_BUILD`) thì token lấy mặc định từ `secrets.h` và tự lưu ở lần nạp đầu, không phải nhập tay. Muốn đổi token trên mạch đã nối Wi-Fi được: nạp lại local hoặc xóa cấu hình Wi-Fi để portal mở lại.
+4. Mạch gửi: nạp build local một lần (nó ghi `SECRET_KEY` vào EEPROM), các bản `sender.bin` release dùng lại giá trị này.
+
+`secrets.ini` chỉ cần cho env nạp OTA cục bộ; CI chép `secrets.example.ini` (giá trị mẫu) và bước kiểm tra sau build đảm bảo `.bin` không chứa chuỗi mẫu.
+
+### OTA sender
+
+Mỗi lần báo trạng thái, sender gửi kèm `FW_VERSION_SENDER` và VCC đo thô. Nếu `version.json` có bản sender mới hơn và VCC >= `OTA_MIN_VCC_MV` (config.h), receiver trả DATA_ACK kèm lệnh OTA, SSID, mật khẩu và kênh Wi-Fi hiện tại, rồi ghi V3. Sender nối Wi-Fi đó, tải `sender.bin` từ release, trong lúc đó gửi 0xA3 mỗi 20 s để CH32 giữ nguồn; xong báo 0xA1 (bản mới chạy ở lần thức sau), lỗi thì 0xA2. Receiver chỉ ra lệnh lại sau tối thiểu 1 giờ. Phiên bản sender hiển thị ở V12.
+
+Rủi ro đã chấp nhận: SSID và mật khẩu Wi-Fi gửi dạng plaintext qua ESP-NOW unicast, chỉ khi có update. Ai bắt được gói ở thời điểm đó đọc được mật khẩu.
