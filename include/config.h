@@ -14,7 +14,7 @@
 // Bản release công khai: KHÔNG include secrets.h. Mã chung SECRET_KEY là biến chạy, nạp từ EEPROM
 // (receiver: nhập ở portal WiFiManager; sender: bản build local ghi sẵn vào EEPROM, OTA không xóa EEPROM)
 #include <stdint.h>
-// Template ID/tên của Blynk chỉ là định danh mẫu (vô dụng nếu thiếu token), Blynk bắt buộc có lúc biên dịch
+// Template ID/tên của Blynk chỉ là định danh mẫu (vô dụng nếu thiếu token), giá trị mặc định (receiver cho đổi ở portal, lưu EEPROM)
 #define BLYNK_TEMPLATE_ID "TMPL6QbOGoFWt"
 #define BLYNK_TEMPLATE_NAME "Bơm điện thông minh"
 extern uint32_t g_secretKey;
@@ -134,7 +134,7 @@ typedef struct ota_message
 #define VPIN_CHECK_UPDATE   V11   // Nút Blynk "Kiểm tra cập nhật" (nhấn = 1)
 #define VPIN_SENDER_VERSION V12   // Receiver đẩy phiên bản firmware sender (lấy từ gói ESP-NOW)
 #define UPDATE_CHECK_INTERVAL_MS (6UL * 60 * 60 * 1000)
-#define EEPROM_CFG_SIZE     64    // Receiver (bản WiFiManager): token Blynk + mã chung lưu EEPROM
+#define EEPROM_CFG_SIZE     128   // Receiver (bản WiFiManager): token Blynk + mã chung lưu EEPROM
 
 
 // --- CHẾ ĐỘ NẠP TẠM QUA OTA (chỉ bật khi build với -D OTA_ENABLE) ---

@@ -123,7 +123,33 @@ Hai điểm trong firmware CH32 để giữ dòng ngủ thấp:
 - `include/config.h`: kênh Wi-Fi, ngưỡng pin, thời gian thử lại.
 - `include/user_config.h`: chân và thời gian lọc phao của CH32.
 - `base_config.ini`: tốc độ nạp, host OTA (`upload_port`, trùng `OTA_HOSTNAME`).
-- Mạch nhận lần đầu: kết nối vào Wi-Fi do WiFiManager phát ra để nhập SSID và mật khẩu nhà.
+- Mạch nhận lần đầu: kết nối vào Wi-Fi do WiFiManager phát ra để nhập SSID, mật khẩu nhà, token Blynk, Template ID và Template Name (hai ô sau mặc định là mẫu của dự án, lưu EEPROM; EEPROM cũ không có thì dùng mặc định).
+
+## Chân ảo Blynk (V0-V12)
+
+| Chân | Kiểu | Hướng | Ý nghĩa |
+|---|---|---|---|
+| V0 | Integer 0/1 | hai chiều | Bật/tắt bơm tay; receiver đẩy lại trạng thái bơm |
+| V1 | Double | thiết bị -> app | Điện áp pin phao (V) |
+| V2 | Integer | thiết bị -> app | Phần trăm pin phao |
+| V3 | String | thiết bị -> app | Nhật ký sự kiện (terminal) |
+| V4 | Integer | hai chiều | Hẹn giờ bơm (phút); app ghi để bắt đầu, receiver đẩy số phút còn lại |
+| V5 | String | app -> thiết bị | Danh sách phút hẹn giờ cài sẵn, vd `10,30,60` (số lớn nhất là mức tối đa) |
+| V6 | Integer | app -> thiết bị | mV ứng với 0% pin (2600-3300, nhỏ hơn V7) |
+| V7 | Integer | app -> thiết bị | mV ứng với 100% pin (2600-3300, lớn hơn V6) |
+| V8 | String | thiết bị -> app | Lịch sử các lượt bơm (tối đa 30); chỉ đọc lại một lần sau khi có điện |
+| V9 | String | thiết bị -> app | Bộ đếm log của phao: `wake,noack,fail,float,last` |
+| V10 | String | thiết bị -> app | Phiên bản firmware receiver |
+| V11 | Integer 0/1 | app -> thiết bị | Nút "Kiểm tra cập nhật" (nhấn = 1, receiver tự đặt về 0) |
+| V12 | Integer | thiết bị -> app | Phiên bản firmware sender |
+
+Tự dựng template Blynk: tạo template, thêm datastream theo bảng trên (đúng số chân và kiểu dữ liệu), gắn widget tùy ý, tạo thiết bị rồi lấy Template ID, Template Name, Auth Token. Ở portal WiFiManager của receiver nhập 3 giá trị này cùng Wi-Fi nhà. Đổi template sau này: mở lại portal (xóa Wi-Fi đã lưu hoặc để mất token) và nhập lại.
+
+## Nâng cấp từ bản cũ
+
+- Receiver và sender nạp trước hay sau đều được.
+- Giữa hai lần nạp, phao không điều khiển được bơm (bơm tay từ Blynk vẫn chạy).
+- Nên OTA receiver trước, rồi nạp sender bằng USB ngay sau.
 
 ## OTA qua GitHub Releases
 

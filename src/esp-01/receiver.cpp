@@ -10,6 +10,21 @@
 #include <ESP8266httpUpdate.h>
 #include <WiFiClientSecureBearSSL.h>
 #define BLYNK_MAX_SENDBYTES 1024 // Đủ chứa chuỗi lịch sử V8 (30 lượt)
+#ifndef OTA_ENABLE
+// Template ID/Name nhập ở portal (lưu EEPROM). Blynk dùng BLYNK_TEMPLATE_ID như một biểu thức const char*
+// (BlynkApiArduino.h sendInfo) nên trỏ được tới biến chạy. BLYNK_TEMPLATE_NAME chỉ được kiểm tra có định nghĩa.
+// BLYNK_FIRMWARE_TYPE bị ghép chuỗi lúc biên dịch nên phải là hằng.
+static const char kDefTmplId[] = BLYNK_TEMPLATE_ID;
+static const char kDefTmplName[] = BLYNK_TEMPLATE_NAME;
+#undef BLYNK_TEMPLATE_ID
+#undef BLYNK_TEMPLATE_NAME
+#undef BLYNK_FIRMWARE_TYPE
+static char g_tmplId[24];
+static char g_tmplName[40];
+#define BLYNK_TEMPLATE_ID g_tmplId
+#define BLYNK_TEMPLATE_NAME g_tmplName
+#define BLYNK_FIRMWARE_TYPE "smart-electric-buoy"
+#endif
 #include <EEPROM.h>
 #include <BlynkSimpleEsp8266.h>
 #include <WidgetRTC.h>
@@ -36,7 +51,12 @@ struct CfgData
     uint8_t magic;
     char token[40]; // Token Blynk (32 ký tự)
     char key[12];   // SECRET_KEY dạng chuỗi số (chỉ dùng với RELEASE_BUILD)
+    // Thêm từ bản sau (EEPROM cũ không có: tmplMagic sai thì dùng mặc định)
+    uint8_t tmplMagic;
+    char tmplId[24];
+    char tmplName[40];
 };
+#define CFG_TMPL_MAGIC 0xC8
 static CfgData cfg;
 static bool blynkConfigured = false;
 
@@ -64,6 +84,18 @@ static void loadCfg()
     }
     cfg.token[sizeof(cfg.token) - 1] = 0;
     cfg.key[sizeof(cfg.key) - 1] = 0;
+    if (cfg.tmplMagic != CFG_TMPL_MAGIC || !cfg.tmplId[0])
+    {
+        cfg.tmplMagic = CFG_TMPL_MAGIC;
+        memset(cfg.tmplId, 0, sizeof(cfg.tmplId));
+        memset(cfg.tmplName, 0, sizeof(cfg.tmplName));
+        strncpy(cfg.tmplId, kDefTmplId, sizeof(cfg.tmplId) - 1);
+        strncpy(cfg.tmplName, kDefTmplName, sizeof(cfg.tmplName) - 1);
+    }
+    cfg.tmplId[sizeof(cfg.tmplId) - 1] = 0;
+    cfg.tmplName[sizeof(cfg.tmplName) - 1] = 0;
+    strcpy(g_tmplId, cfg.tmplId);
+    strcpy(g_tmplName, cfg.tmplName);
 #ifdef RELEASE_BUILD
     g_secretKey = strtoul(cfg.key, nullptr, 0);
 #endif
@@ -695,6 +727,10 @@ void setup()
 
     WiFiManagerParameter pToken("blynk", "Blynk token", cfg.token, 33);
     wm.addParameter(&pToken);
+    WiFiManagerParameter pTmplId("tmplid", "Blynk Template ID", cfg.tmplId, sizeof(cfg.tmplId) - 1);
+    WiFiManagerParameter pTmplName("tmplname", "Blynk Template Name", cfg.tmplName, sizeof(cfg.tmplName) - 1);
+    wm.addParameter(&pTmplId);
+    wm.addParameter(&pTmplName);
 #ifdef RELEASE_BUILD
     WiFiManagerParameter pKey("key", "Ma chung SECRET_KEY (so, vd 0x1234ABCD; trung voi mach gui)", cfg.key, 11);
     wm.addParameter(&pKey);
@@ -711,6 +747,18 @@ void setup()
     if (pToken.getValue()[0] && strcmp(pToken.getValue(), cfg.token) != 0)
     {
         strncpy(cfg.token, pToken.getValue(), sizeof(cfg.token) - 1);
+        dirty = true;
+    }
+    if (pTmplId.getValue()[0] && strcmp(pTmplId.getValue(), cfg.tmplId) != 0)
+    {
+        strncpy(cfg.tmplId, pTmplId.getValue(), sizeof(cfg.tmplId) - 1);
+        strcpy(g_tmplId, cfg.tmplId);
+        dirty = true;
+    }
+    if (pTmplName.getValue()[0] && strcmp(pTmplName.getValue(), cfg.tmplName) != 0)
+    {
+        strncpy(cfg.tmplName, pTmplName.getValue(), sizeof(cfg.tmplName) - 1);
+        strcpy(g_tmplName, cfg.tmplName);
         dirty = true;
     }
 #ifdef RELEASE_BUILD
