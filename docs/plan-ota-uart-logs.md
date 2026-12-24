@@ -21,10 +21,13 @@
   - [x] 7a. Updater + bố cục flash + giao thức nạp. Nhánh `feat/ch32-updater` 319c542. Updater 1948/2048 B, app ở 0x800, metadata trang cuối 0x3FC0. Tài liệu `docs/ch32-updater.md`. Chưa test phần cứng.
   - [x] 7b. App gọi updater (0xA4), sender tải ch32.bin vào flash 0xF7000 rồi đẩy sang, chế độ cứu, receiver so phiên bản; OTA nén gzip receiver/sender. Nhánh `feat/ch32-ota` 2a3b501 (= bd5bd07 + 319c542 + 7b). tools/ch32_boot_sim.py ĐẠT. Kích thước: app CH32 8296 B, sender 442 KB (gz 325 KB), receiver 490 KB (gz 354 KB).
 
-- Bước 2–3 nằm ở branch `worktree-agent-aa066279a9cddb127` (commit 62d3551), chưa merge vào main.
-
-- Chuỗi nhánh 62d3551 → 01cc0b1 → 4e93392 → 2e47c6c → 159a50d chờ gộp main sau khi Hiếu commit thay đổi dở trên main.
 - Chưa test phần cứng: portal/template, OTA thật, remap PD6, serial mềm khi WiFi chạy, heap TLS.
 - Chờ Hiếu: sửa phép chia 64 bit ở `ch32v003_power.c:69` (repo thư viện riêng, cần push) để bớt ~2,3 KB flash CH32.
 - Việc tiếp: test phần cứng theo thứ tự (1) nạp ch32_full.bin, app chạy như cũ, dòng ngủ; (2) chế độ logs; (3) OTA receiver .gz; (4) OTA sender; (5) OTA CH32 trọn luồng + rút pin giữa chừng → chế độ cứu. Nạp receiver trước sender. Datastream V12 đổi sang String.
-- Nhánh cuối để gộp main: `feat/ch32-ota` (chứa toàn bộ chuỗi từ 62d3551).
+- Đã gộp main: merge 3fed318 (feat/ch32-ota), trước đó commit thay đổi dở của Hiếu (492f98d LED nháy số phút, 859be64 TX power, 3504d9e widget, b3776d8 tools/kế hoạch).
+
+## Đợt 2 (25/12)
+- [ ] 8. Link ESP→CH32 dùng Serial1 phần cứng ở GPIO2 (đổi dây từ GPIO0), TX GPIO1 để debug. Nhánh `feat/link-v2` (worktree `.claude/worktrees/link-v2`).
+- [ ] 9. Lệnh 0xA5: OTA sender xong → CH32 tắt/bật lại ESP → cập nhật CH32 ngay trong cùng lần thức. Cùng nhánh `feat/link-v2`.
+- [ ] 10. Widget Blynk: thẻ thiết bị V9–V12. Nhánh `feat/widget-ota` (worktree `.claude/worktrees/widget-ota`).
+- [ ] 11. Thư viện ch32v003_power: bỏ chia 64 bit (chờ Hiếu chốt cách làm).
