@@ -69,7 +69,7 @@ typedef struct ota_message
     char pass[65];
 } ota_message;
 
-#define OTA_MIN_VCC_MV         3600 // Chỉ OTA khi VCC sender >= mức này (theo yêu cầu; lưu ý VCC sau HT7333 thường chỉ ~3300)
+#define OTA_MIN_VCC_MV         3200 // Chỉ OTA khi VCC sender >= mức này (theo yêu cầu; lưu ý VCC sau HT7333 thường chỉ ~3300)
 #define OTA_RESEND_COOLDOWN_MS (60UL * 60 * 1000) // Receiver không ra lệnh OTA lại trong khoảng này (tránh vòng lặp khi OTA lỗi)
 
 #define BATTERY_MAX      3300 // Điện áp sau ổn áp (hoặc pin đã vơi)
