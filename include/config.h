@@ -6,6 +6,7 @@
 // #define DEBUG_MODE 
 
 #define WIFI_CHANNEL 6
+#include "link_protocol.h"
 #include "secrets.h" // SECRET_KEY, WIFI_SSID, WIFI_PASS, OTA_*, BLYNK_* (chép từ secrets.example.h)
 #define RTC_ADDR 64
 
@@ -29,6 +30,13 @@ typedef struct struct_message
     uint8_t msg_type;
     uint8_t status;
     uint16_t battery_voltage; // Giá trị pin tính theo mV
+    // Bộ đếm logs từ CH32 (sender điền, receiver đẩy lên Blynk V9). Sender và receiver phải build cùng định nghĩa này
+    uint8_t log_valid;        // 1 nếu 4 bộ đếm dưới có giá trị
+    uint8_t log_last;         // Lý do thức gần nhất: LINK_CH_FLOAT_EMPTY/FULL
+    uint16_t log_wake;        // Số lần thức
+    uint16_t log_noack;       // Số lần ESP không trả lời CH32
+    uint16_t log_fail;        // Số lần ESP báo lỗi gửi
+    uint16_t log_float;       // Số lần cả 2 phao cùng đóng
 } struct_message;
 
 #define BATTERY_MAX      3300 // Điện áp sau ổn áp (hoặc pin đã vơi)
@@ -38,11 +46,9 @@ typedef struct struct_message
 
 // Định nghĩa chân cắm cho Sender
 #ifdef SENDER_MODE
-#define PIN_MCU_ACK 0
-#define PIN_LEVEL_INPUT 3
-#define PIN_MODE INPUT
-#define STATUS_FULL HIGH
-#define STATUS_EMPTY LOW
+#define PIN_MCU_ACK 0 // GPIO0: serial mềm TX -> PA2 của CH32 (LINK_BAUD_ESP_TO_CH32)
+// RX (GPIO3) nhận khung UART từ CH32 qua Serial phần cứng (LINK_BAUD_CH32_TO_ESP)
+#define LINK_WAIT_FRAME_MS 1500 // Chờ khung đầu từ CH32 tối đa chừng này (CH32 lặp mỗi ~5 ms từ ~200 ms sau cấp nguồn)
 #define VCC_SS8550_OFFSET 0 // Đo trước khi bật WiFi nên không cần bù (cũ: 175 khi đo lúc RF chạy)
 
 // ============================================================================

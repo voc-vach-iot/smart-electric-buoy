@@ -4,6 +4,19 @@
 #include "ch32v003_power.h"
 #include "ch32v003_debug.h"
 #include "user_config.h"
+#include "link_protocol.h"
+
+// Bộ đếm logs (RAM giữ trong Standby, tràn thì quay vòng)
+typedef struct
+{
+    uint16_t wake;     // Số lần thức
+    uint16_t noAck;    // ESP không trả lời trong thời gian chờ
+    uint16_t sendFail; // ESP báo lỗi gửi (0xA2)
+    uint16_t floatErr; // Cả 2 phao cùng đóng
+    uint8_t lastWake;  // Lý do thức gần nhất: LINK_CH_FLOAT_EMPTY/FULL, 0 = chưa có
+} LogCounters_t;
+
+static LogCounters_t logs;
 
 // ------------------------------------------------------------------------
 // [SỬA ĐỔI]: Tạo cấu hình đánh thức (Wakeup) theo chuẩn thư viện ch32v003_power
@@ -19,6 +32,92 @@ static const POWER_WakeupConfiguration_t wakeupConfig = {
     .timeoutMs = 0 // Bằng 0: Chỉ thức khi phao kích hoạt, không dùng hẹn giờ
 };
 
+// ------------------------------------------------------------------------
+// UART với ESP. TX: USART1 phần cứng, remap-2 (AFIO_PCFR1: USART1_RM[1:0] = 10 -> TX = PD6, RX = PD5).
+// Xác nhận: ch32v003_gpio_pins.h (MCU_UART_TX_REMAP2 = PD6, J4M6 pin 1) và ch32v003hw.h (bit 21 = USART1_REMAP_1).
+// Không dùng RX phần cứng (PD5 chung chân SWIO).
+// ------------------------------------------------------------------------
+static void linkTxIdleLow()
+{
+    USART1->CTLR1 = 0;
+    pinMode(PIN_LINK_TX, OUTPUT);
+    digitalWrite(PIN_LINK_TX, LOW); // Giữ LOW khi ESP tắt nguồn để không rò ngược vào chân RX của ESP
+}
+
+static void linkTxBegin()
+{
+    RCC->APB2PCENR |= RCC_APB2Periph_GPIOD | RCC_APB2Periph_AFIO | RCC_APB2Periph_USART1;
+    AFIO->PCFR1 = (AFIO->PCFR1 & ~(AFIO_PCFR1_USART1_REMAP | AFIO_PCFR1_USART1_REMAP_1)) | AFIO_PCFR1_USART1_REMAP_1;
+    GPIOD->CFGLR = (GPIOD->CFGLR & ~(0xFu << (4 * LINK_TX_PD_BIT))) |
+                   (((GPIO_Speed_10MHz) | GPIO_CNF_OUT_PP_AF) << (4 * LINK_TX_PD_BIT));
+    USART1->CTLR1 = USART_WordLength_8b | USART_Parity_No | USART_Mode_Tx;
+    USART1->CTLR2 = USART_StopBits_1;
+    USART1->CTLR3 = USART_HardwareFlowControl_None;
+    USART1->BRR = (FUNCONF_SYSTEM_CORE_CLOCK + LINK_BAUD_CH32_TO_ESP / 2) / LINK_BAUD_CH32_TO_ESP;
+    USART1->CTLR1 |= CTLR1_UE_Set;
+}
+
+static void linkTxByte(const uint8_t b)
+{
+    while (!(USART1->STATR & USART_FLAG_TXE)) {}
+    USART1->DATAR = b;
+}
+
+static void linkTxFlush()
+{
+    while (!(USART1->STATR & USART_FLAG_TC)) {}
+}
+
+static void linkSendFrame(const uint8_t state)
+{
+    uint8_t f[LINK_FRAME_LEN];
+    f[0] = state;
+    f[1] = LINK_CH_LOGS;
+    f[2] = (uint8_t)logs.wake;      f[3] = (uint8_t)(logs.wake >> 8);
+    f[4] = (uint8_t)logs.noAck;     f[5] = (uint8_t)(logs.noAck >> 8);
+    f[6] = (uint8_t)logs.sendFail;  f[7] = (uint8_t)(logs.sendFail >> 8);
+    f[8] = (uint8_t)logs.floatErr;  f[9] = (uint8_t)(logs.floatErr >> 8);
+    f[10] = logs.lastWake;
+    f[LINK_FRAME_LEN - 1] = link_xor(f, LINK_FRAME_LEN - 1);
+    for (uint8_t i = 0; i < LINK_FRAME_LEN; i++) linkTxByte(f[i]);
+    linkTxFlush();
+}
+
+// RX bit-bang ở PA2 (19200 8N1), dùng SysTick (đếm theo HCLK) làm mốc thời gian.
+// Chờ tối đa window_us để thấy bit start; thấy thì lấy mẫu giữa mỗi bit. Trả -1 nếu không có byte hợp lệ.
+#define RX_BIT_TICKS ((DELAY_US_TIME * 1000000UL) / LINK_BAUD_ESP_TO_CH32)
+
+static void waitUntil(const uint32_t target)
+{
+    while ((int32_t)(SysTick->CNT - target) < 0) {}
+}
+
+static int16_t linkRxByte(const uint32_t window_us)
+{
+    const uint32_t t0 = SysTick->CNT;
+    const uint32_t window = window_us * DELAY_US_TIME;
+    while ((uint32_t)(SysTick->CNT - t0) < window)
+    {
+        if (GPIOA->INDR & (1u << LINK_RX_PA_BIT)) continue;
+
+        // Thấy cạnh xuống: kiểm lại giữa bit start, nếu đã lên HIGH là xung nhiễu (vd GPIO0 nhấp nháy lúc boot)
+        const uint32_t ts = SysTick->CNT;
+        waitUntil(ts + RX_BIT_TICKS / 2);
+        if (GPIOA->INDR & (1u << LINK_RX_PA_BIT)) continue;
+
+        uint8_t b = 0;
+        for (uint8_t i = 0; i < 8; i++)
+        {
+            waitUntil(ts + RX_BIT_TICKS * (i + 1) + RX_BIT_TICKS / 2);
+            if (GPIOA->INDR & (1u << LINK_RX_PA_BIT)) b |= (uint8_t)(1u << i);
+        }
+        waitUntil(ts + RX_BIT_TICKS * 9 + RX_BIT_TICKS / 2);
+        if (!(GPIOA->INDR & (1u << LINK_RX_PA_BIT))) continue; // Thiếu bit stop: bỏ
+        return b;
+    }
+    return -1;
+}
+
 static void setup()
 {
     // 0. Pad không đưa ra chân của J4M6 (SOP8) để mặc định Input thả nổi -> dẫn xuyên khi Standby (~60µA).
@@ -33,9 +132,9 @@ static void setup()
     pinMode(PIN_PUMP_FULL, INPUT);
     pinMode(PIN_PUMP_EMPTY, INPUT);
 
-    // 2. Chân LEVEL_OUTPUT (Pin 1) làm Output ghim áp sang RX của ESP
-    pinMode(PIN_LEVEL_OUTPUT, OUTPUT);
-    digitalWrite(PIN_LEVEL_OUTPUT, PUMP_EMPTY_STATUS); // Mặc định ghim LOW
+    // 2. Pin 1: pad PA1 để Input thả nổi (tránh tranh chấp với PD6), PD6 là TX sang RX của ESP, mặc định LOW
+    pinMode(PIN_LINK_TX_PA1, INPUT);
+    linkTxIdleLow();
 
     // 3. Chân Điều khiển nguồn cho ESP (Pin 6) làm Output
     pinMode(PIN_ESP_POWER, OUTPUT);
@@ -51,7 +150,8 @@ typedef enum
 {
     FLOAT_STATE_NONE = 0, // Chưa ổn định hoặc cả 2 phao đều không đóng
     FLOAT_STATE_EMPTY,    // Phao cạn đóng -> BẬT BƠM
-    FLOAT_STATE_FULL      // Phao đầy đóng -> TẮT BƠM
+    FLOAT_STATE_FULL,     // Phao đầy đóng -> TẮT BƠM
+    FLOAT_STATE_BOTH      // Cả 2 phao cùng đóng: lỗi phao (không phải cạn), coi như NONE
 } FloatState_t;
 
 // Trạng thái đã gửi gần nhất (RAM được giữ trong Standby), NONE = chưa gửi lần nào
@@ -59,8 +159,11 @@ static FloatState_t lastSentState = FLOAT_STATE_NONE;
 
 static FloatState_t readFloatRaw()
 {
-    if (digitalRead(PIN_PUMP_EMPTY) == FLOAT_ACTIVE) return FLOAT_STATE_EMPTY;
-    if (digitalRead(PIN_PUMP_FULL) == FLOAT_ACTIVE) return FLOAT_STATE_FULL;
+    const uint8_t e = digitalRead(PIN_PUMP_EMPTY) == FLOAT_ACTIVE;
+    const uint8_t f = digitalRead(PIN_PUMP_FULL) == FLOAT_ACTIVE;
+    if (e && f) return FLOAT_STATE_BOTH;
+    if (e) return FLOAT_STATE_EMPTY;
+    if (f) return FLOAT_STATE_FULL;
     return FLOAT_STATE_NONE;
 }
 
@@ -81,68 +184,88 @@ static FloatState_t readFloatStable()
         }
         else if (++stable_ms >= FLOAT_STABLE_MS)
         {
+            if (state == FLOAT_STATE_BOTH)
+            {
+                logs.floatErr++; // TODO: chế độ logs (softAP) báo lỗi phao
+                return FLOAT_STATE_NONE;
+            }
             return state;
         }
     }
     return FLOAT_STATE_NONE;
 }
 
-// Ghim mức sang RX của ESP, cấp nguồn, chờ ACK rồi ngắt nguồn ESP
+// Cấp nguồn ESP, lặp khung UART tới khi ESP trả lời, chờ 0xA1/0xA2 rồi ngắt nguồn ESP
 static void sendStateToEsp(const FloatState_t state)
 {
-    // [BƯỚC 1]: GHIM MỨC LOGIC SANG CHÂN LEVEL_OUTPUT (RX CỦA ESP)
-    if (state == FLOAT_STATE_EMPTY)
-    {
-        digitalWrite(PIN_LEVEL_OUTPUT, PUMP_EMPTY_STATUS);
-        printf("-> [LOG]: KET LUAN -> PHAO CAN! Ghim LEVEL_OUTPUT = LOW\r\n");
-    }
-    else
-    {
-        digitalWrite(PIN_LEVEL_OUTPUT, PUMP_FULL_STAUS);
-        printf("-> [LOG]: KET LUAN -> PHAO DAY! Ghim LEVEL_OUTPUT = HIGH\r\n");
-    }
+    const uint8_t code = state == FLOAT_STATE_EMPTY ? LINK_CH_FLOAT_EMPTY : LINK_CH_FLOAT_FULL;
+    logs.lastWake = code;
+    printf("-> [LOG]: Gui trang thai %d qua UART\r\n", code);
 
-    // Đệm 2ms cho mức áp trên chân RX ổn định
-    delayMs(2);
-
-    // [BƯỚC 2]: ĐÁNH THỨC ESP-01S (Cấp nguồn EN = HIGH)
-    pinMode(PIN_ESP_ACK_WAIT, INPUT_PULLUP); // Mở chân ACK_WAIT làm INPUT_PULLUP để chờ xung FINISH từ ESP
+    // [BƯỚC 1]: ĐÁNH THỨC ESP-01S (cấp nguồn). PD6 đang LOW, PA2 làm input kéo lên (ESP không kéo thì idle HIGH)
+    pinMode(PIN_ESP_ACK_WAIT, INPUT_PULLUP);
     digitalWrite(PIN_ESP_POWER, ESP_POWER_ON);
-    printf("-> [LOG]: Da cap nguon ESP (EN = HIGH). ESP-01S dang BOOT...\r\n");
-    // GPIO0 của ESP8266 tự nhấp nháy LOW trong lúc boot (~36-95 ms), phải bỏ qua kẻo tưởng nhầm là ACK
+    // GPIO0 của ESP8266 tự nhấp nháy LOW trong lúc boot (~36-95 ms), ESP cũng chưa mở Serial: chưa gửi/nghe gì
     delayMs(ESP_BOOT_IGNORE_MS);
 
-    // [BƯỚC 3]: ĐỢI TÍN HIỆU ACK/FINISH TỪ ESP BÁO VỀ CHÂN (MAX 10 GIÂY)
-    printf("-> [LOG]: Cho tin hieu FINISH tu ESP dap PIN3 ve LOW (Max 10000ms)...\r\n");
+    // [BƯỚC 2]: Lặp khung mỗi ~5 ms tới khi ESP trả 0xA0 (CH32 không biết lúc nào ESP mở Serial xong nên lặp là cách chắc nhất).
+    // Sau đó chờ 0xA1/0xA2. Timeout tính từ lúc cấp nguồn; 0xA3 gia hạn.
+    linkTxBegin();
+    uint32_t limit_ms = ESP_REPLY_TIMEOUT_MS;
+    uint32_t elapsed_ms = ESP_BOOT_IGNORE_MS;
+    uint8_t gotAck = 0;
+    uint8_t replied = 0; // Đã nghe được byte hợp lệ nào từ ESP chưa
+    int8_t result = 0;   // 1 xong, -1 lỗi gửi
 
-    uint16_t handshake_timeout_ms = 10000;
-    uint16_t time_elapsed_ms = ESP_BOOT_IGNORE_MS;
-    uint8_t ack_low_ms = 0;
-
-    // Chỉ nhận ACK khi chân LOW liên tục đủ ESP_ACK_STABLE_MS (lọc xung nhiễu ngắn)
-    while (ack_low_ms < ESP_ACK_STABLE_MS && handshake_timeout_ms > 0)
+    while (elapsed_ms < limit_ms && result == 0)
     {
-        ack_low_ms = digitalRead(PIN_ESP_ACK_WAIT) == LOW ? ack_low_ms + 1 : 0;
-        delayUs(1000);
-        handshake_timeout_ms--;
-        time_elapsed_ms++;
+        int16_t r;
+        if (!gotAck)
+        {
+            linkSendFrame(code);
+            r = linkRxByte(LINK_FRAME_PERIOD_US - 1100); // ~1.1 ms đã dành cho khung; còn lại nghe
+            elapsed_ms += LINK_FRAME_PERIOD_US / 1000;
+        }
+        else
+        {
+            r = linkRxByte(1000);
+            elapsed_ms += 1;
+        }
+
+        switch (r)
+        {
+        case LINK_ESP_GOT: gotAck = 1; replied = 1; break;
+        case LINK_ESP_DONE: result = 1; replied = 1; break;
+        case LINK_ESP_SEND_FAIL: result = -1; replied = 1; break;
+        case LINK_ESP_OTA_HOLD:
+            gotAck = 1; replied = 1;
+            limit_ms = elapsed_ms + ESP_OTA_TIMEOUT_MS;
+            break;
+        default: break;
+        }
     }
 
-    if (ack_low_ms >= ESP_ACK_STABLE_MS)
+    if (result > 0)
     {
-        printf("-> [SUCCESS]: ESP-01S hoan thanh va phan hoi sau: %d ms.\r\n", time_elapsed_ms);
+        printf("-> [SUCCESS]: ESP xong sau %d ms\r\n", (int)elapsed_ms);
+    }
+    else if (result < 0)
+    {
+        logs.sendFail++;
+        printf("-> [FAIL]: ESP bao loi gui sau %d ms\r\n", (int)elapsed_ms);
     }
     else
     {
-        printf("-> [TIMEOUT ERROR]: DA CHO QUA 10 GIAY! ESP khong chiu ACK. Cuong che ngat nguon.\r\n");
+        logs.noAck++;
+        printf("-> [TIMEOUT ERROR]: ESP khong tra loi (replied=%d). Cuong che ngat nguon.\r\n", replied);
     }
 
-    // [BƯỚC 4]: TẮT NGUỒN ESP
+    // [BƯỚC 3]: TẮT NGUỒN ESP
     digitalWrite(PIN_ESP_POWER, ESP_POWER_OFF);
-    digitalWrite(PIN_LEVEL_OUTPUT, PUMP_EMPTY_STATUS); // Reset chân LEVEL_OUTPUT về LOW
-    pinMode(PIN_ESP_ACK_WAIT, OUTPUT); // Khóa chân ACK_WAIT ở OUTPUT để bảo vệ Bootrom
+    linkTxIdleLow(); // PD6 về LOW
+    pinMode(PIN_ESP_ACK_WAIT, OUTPUT); // Khóa chân PA2 ở OUTPUT LOW để bảo vệ Bootrom (GPIO0 không bị kéo lên khi ESP bật lại)
     digitalWrite(PIN_ESP_ACK_WAIT, LOW);
-    printf("-> [LOG]: Da ngat nguon ESP (EN = LOW).\r\n");
+    printf("-> [LOG]: Da ngat nguon ESP.\r\n");
 }
 
 static void loop()
@@ -162,6 +285,7 @@ static void loop()
     powerStandby();
 
     printf("\r\n===============================================\r\n");
+    logs.wake++;
 
     // Gửi tới khi trạng thái phao thật khớp với lần gửi gần nhất: phao đổi trạng thái trong lúc đang gửi
     // sẽ không còn cạnh lên nào đánh thức nữa (powerStandby xóa cờ EXTI), nên phải đọc lại trước khi ngủ

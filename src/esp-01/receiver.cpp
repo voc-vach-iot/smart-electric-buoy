@@ -248,6 +248,16 @@ static void handleEspNowData()
             const uint8_t battery_percentage = constrain(percentage, 0, 100);
             Blynk.virtualWrite(V2, battery_percentage);
 
+            // V9: bộ đếm logs từ CH32 (thức / ESP không trả lời / lỗi gửi / phao lỗi / lý do thức gần nhất)
+            if (pendingMsg.log_valid)
+            {
+                char logStr[64];
+                snprintf(logStr, sizeof(logStr), "wake=%u,noack=%u,fail=%u,float=%u,last=%s",
+                         pendingMsg.log_wake, pendingMsg.log_noack, pendingMsg.log_fail, pendingMsg.log_float,
+                         pendingMsg.log_last == LINK_CH_FLOAT_EMPTY ? "can" : pendingMsg.log_last == LINK_CH_FLOAT_FULL ? "day" : "?");
+                Blynk.virtualWrite(V9, logStr);
+            }
+
             const String statusStr = pendingMsg.status == 1 ? "💧 Bồn cạn -> ĐANG BƠM" : "✅ Bồn đầy -> DỪNG BƠM";
             logPump(statusStr + " (Pin: " + String(battery_percentage) + "%)");
         }

@@ -1,6 +1,10 @@
 #include "config.h"
 #include <ESP8266WiFi.h>
 #include <espnow.h>
+#ifndef SENDER_TX_POWER_DBM
+#define SENDER_TX_POWER_DBM 17
+#endif
+#include <SoftwareSerial.h>
 #include <EEPROM.h>
 #include <user_interface.h>
 
@@ -145,22 +149,61 @@ static bool scanAndDiscover()
     return false;
 }
 
-// Đọc trạng thái phao
-static BuoyStatus getStatus()
+// Serial mềm chỉ TX trên GPIO0 -> PA2 của CH32. Idle HIGH nên không làm ESP vào chế độ nạp lúc boot
+static SoftwareSerial linkTx(-1, PIN_MCU_ACK);
+
+// Nhận khung từ CH32 bằng cửa sổ trượt: CH32 lặp khung liên tục nên ESP có thể bắt đầu đọc giữa chừng.
+// Khung hợp lệ khi byte đầu là 0x01/0x02, byte 2 là 0x04 và xor khớp
+static bool waitFrameFromCh32(BuoyStatus& status)
 {
-    const bool rawVal = digitalRead(PIN_LEVEL_INPUT);
-    DBG_PRINTF("Dbg: PIN_LEVEL_INPUT Raw = %d\n", rawVal);
-    return rawVal == STATUS_FULL ? PUMP_OFF : PUMP_ON;
+    uint8_t win[LINK_FRAME_LEN] = {0};
+    const unsigned long start = millis();
+    while (millis() - start < LINK_WAIT_FRAME_MS)
+    {
+        while (Serial.available())
+        {
+            memmove(win, win + 1, LINK_FRAME_LEN - 1);
+            win[LINK_FRAME_LEN - 1] = Serial.read();
+            if ((win[0] != LINK_CH_FLOAT_EMPTY && win[0] != LINK_CH_FLOAT_FULL) ||
+                win[1] != LINK_CH_LOGS ||
+                win[LINK_FRAME_LEN - 1] != link_xor(win, LINK_FRAME_LEN - 1))
+                continue;
+
+            status = win[0] == LINK_CH_FLOAT_EMPTY ? PUMP_ON : PUMP_OFF;
+            myData.log_valid = 1;
+            myData.log_wake = win[2] | (win[3] << 8);
+            myData.log_noack = win[4] | (win[5] << 8);
+            myData.log_fail = win[6] | (win[7] << 8);
+            myData.log_float = win[8] | (win[9] << 8);
+            myData.log_last = win[10];
+            return true;
+        }
+        yield();
+        EspClass::wdtFeed();
+    }
+    return false;
 }
 
-// Tắt vi điều khiển an toàn (Tránh đơ Watchdog)
-[[noreturn]] static void finishAndShutdown()
+// Gửi mã tới CH32 rồi lặp lại (CH32 có thể đang bận gửi khung nên lỡ byte) cho tới khi CH32 cắt nguồn
+// Với 0xA0 thì dừng khi CH32 ngừng gửi khung (RX im lặng)
+static void ackGotFrame()
+{
+    for (uint8_t i = 0; i < 10; i++)
+    {
+        linkTx.write(LINK_ESP_GOT);
+        delay(8);
+        if (!Serial.available()) break;
+        while (Serial.available()) Serial.read();
+    }
+}
+
+// Báo CH32 và đứng chờ bị cắt nguồn (tránh đơ Watchdog)
+[[noreturn]] static void finishAndShutdown(const uint8_t code)
 {
     EspClass::wdtFeed();
 
-    DBG_PRINTLN("Dbg: Finishing, pull ACK low...");
-    pinMode(PIN_MCU_ACK, OUTPUT);
-    digitalWrite(PIN_MCU_ACK, LOW);
+    DBG_PRINTF("Dbg: Finishing, send code 0x%02X to CH32...\n", code);
+    linkTx.write(code);
     delay(SHUTDOWN_DELAY_MS);
 
     EspClass::wdtFeed();
@@ -174,23 +217,21 @@ static BuoyStatus getStatus()
 
     while (true)
     {
-        yield();
+        linkTx.write(code);
+        delay(5);
         EspClass::wdtFeed();
     }
 }
 
 void setup()
 {
-    // Giải phóng RX
-    Serial.end();
-    pinMode(PIN_MCU_ACK, INPUT);
-    pinMode(PIN_LEVEL_INPUT, INPUT);
-    delay(2);
+    // Serial phần cứng nhận khung từ CH32 (RX = GPIO3). Debug in chung cổng này (TX = GPIO1)
+    Serial.begin(LINK_BAUD_CH32_TO_ESP, SERIAL_8N1, SERIAL_FULL);
+    linkTx.begin(LINK_BAUD_ESP_TO_CH32);
 
     // Giảm công suất RF để tiết kiệm pin
-    WiFi.setOutputPower(17);
+    WiFi.setOutputPower(SENDER_TX_POWER_DBM);
 
-    DBG_BEGIN(74880, SERIAL_8N1, SERIAL_TX_ONLY);
     DBG_PRINTLN("\n\n--- SENDER (NO RTC) ---");
 
     // Đo điện áp VCC trước khi bật WiFi/ESP-NOW để tránh dòng xung của RF làm sụt rail
@@ -212,7 +253,7 @@ void setup()
     if (esp_now_init() != 0)
     {
         DBG_PRINTLN("Dbg: ESP-NOW Init Fail");
-        finishAndShutdown();
+        finishAndShutdown(LINK_ESP_SEND_FAIL);
     }
 
     esp_now_set_self_role(ESP_NOW_ROLE_COMBO);
@@ -221,8 +262,15 @@ void setup()
     myData.key = SECRET_KEY;
     myData.msg_type = DATA_SEND;
 
-    // Đọc trạng thái phao
-    myData.status = getStatus();
+    // Chờ khung phao + bộ đếm từ CH32
+    BuoyStatus st = PUMP_OFF;
+    if (!waitFrameFromCh32(st))
+    {
+        DBG_PRINTLN("Dbg: No frame from CH32.");
+        finishAndShutdown(LINK_ESP_SEND_FAIL);
+    }
+    myData.status = st;
+    ackGotFrame();
     DBG_PRINTF("Dbg: Status to send: %s\n", myData.status == PUMP_ON ? "ON" : "OFF");
 
     // ---------- 1. QUICK SEND ----------
@@ -247,7 +295,7 @@ void setup()
                     if (deliverySuccess)
                     {
                         DBG_PRINTLN("Dbg: Quick send SUCCESS! ACK received.");
-                        finishAndShutdown();
+                        finishAndShutdown(LINK_ESP_DONE);
                     }
                     yield();
                     EspClass::wdtFeed();
@@ -284,7 +332,7 @@ void setup()
                         if (deliverySuccess)
                         {
                             DBG_PRINTLN("Dbg: DATA_SEND after scan SUCCESS!");
-                            finishAndShutdown();
+                            finishAndShutdown(LINK_ESP_DONE);
                         }
                         yield();
                     }
@@ -301,7 +349,7 @@ void setup()
     }
 
     DBG_PRINTLN("Dbg: All attempts failed. Shutting down.");
-    finishAndShutdown();
+    finishAndShutdown(LINK_ESP_SEND_FAIL);
 }
 
 void loop()

@@ -1,0 +1,43 @@
+/**
+ * @file link_protocol.h
+ * @brief Giao thức UART 1 byte giữa CH32V003 (C) và ESP-01 sender (C++). Header dùng chung, chỉ có #define + inline.
+ *
+ * Dây (không đổi so với bản ghim mức + ACK):
+ *   CH32 pin1 (PD6, USART1 TX remap-2) -> ESP RX (GPIO3), 115200 8N1, phần cứng.
+ *   ESP GPIO0 (serial mềm, chỉ TX)     -> CH32 pin3 (PA2), 19200 8N1, CH32 nhận bit-bang.
+ *
+ * Trình tự (CH32 lặp khung vì ESP cần ~100-300 ms boot rồi mới mở Serial; lặp thì không cần đồng bộ giờ):
+ *   CH32 cấp nguồn ESP, đợi ESP_BOOT_IGNORE_MS rồi cứ ~5 ms gửi 1 khung [phao][0x04][log...][xor]
+ *   ESP nhận được 1 khung hợp lệ -> trả 0xA0 (đã nhận) -> CH32 ngừng lặp
+ *   ESP gửi ESP-NOW xong -> trả 0xA1 (hoặc 0xA2 nếu lỗi) -> CH32 cắt nguồn
+ */
+#ifndef LINK_PROTOCOL_H
+#define LINK_PROTOCOL_H
+
+#define LINK_BAUD_CH32_TO_ESP 115200UL // Chuẩn xác (sai số 0.08% với USART 48 MHz), ESP đọc bằng UART phần cứng
+#define LINK_BAUD_ESP_TO_CH32 19200UL  // Serial mềm hai đầu: đủ chậm để bit-bang ổn khi có ngắt WiFi, đủ nhanh (~0.5 ms/byte)
+
+// CH32 -> ESP
+#define LINK_CH_FLOAT_EMPTY 0x01 // Phao cạn -> bật bơm
+#define LINK_CH_FLOAT_FULL  0x02 // Phao đầy -> tắt bơm
+#define LINK_CH_MODE_LOGS   0x03 // Chế độ logs (chưa làm softAP)
+#define LINK_CH_LOGS        0x04 // Theo sau byte trạng thái: bộ đếm logs
+
+// ESP -> CH32
+#define LINK_ESP_GOT        0xA0 // Đã nhận khung hợp lệ, CH32 ngừng lặp
+#define LINK_ESP_DONE       0xA1 // Xong, cắt nguồn
+#define LINK_ESP_SEND_FAIL  0xA2 // Gửi ESP-NOW lỗi, cắt nguồn, CH32 tăng bộ đếm lỗi
+#define LINK_ESP_OTA_HOLD   0xA3 // Đang OTA, giữ nguồn thêm (CH32 gia hạn timeout)
+
+// Khung: [trạng thái][LINK_CH_LOGS][wake lo,hi][noack lo,hi][fail lo,hi][float lo,hi][lý do thức][xor các byte trước]
+#define LINK_LOG_LEN        9
+#define LINK_FRAME_LEN      (2 + LINK_LOG_LEN + 1)
+
+static inline unsigned char link_xor(const unsigned char* p, unsigned char n)
+{
+    unsigned char x = 0;
+    while (n--) x ^= *p++;
+    return x;
+}
+
+#endif // LINK_PROTOCOL_H
