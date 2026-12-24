@@ -31,4 +31,7 @@
 - [x] 9. Lệnh 0xA5 (sửa lỗi OTA sender không áp dụng do lệnh eboot ở RTC mất khi cắt nguồn): sender OTA xong gửi 0xA5 rồi restart mềm, CH32 giữ nguồn, im 45 s, lệnh phải tới 2 lần; sender mới chờ khung 60 s sau restart mềm. b5a7330, đã gộp main 4d097fc. CH32 app 8592 B, sender 432 KB. Lưu ý: CH32 phải chạy app từ bản này trở lên trước khi OTA sender (app cũ có thể cắt nguồn giữa lúc eboot chép).
 - [x] 10. Widget Blynk: thẻ thiết bị V9–V12 (f9f5d0c, đã gộp main). Chưa thử trong app Blynk: nút V11 có nhả ngay khi receiver đặt về 0 không (nếu không thì nhả sau 60 s).
   - Ghi chú: sau đó đã gộp V12 vào V10 (`rx N / tx N / ch32 N`), bỏ V12; datastream còn V0–V11.
+- [x] 12. Test OTA receiver: release v1.1.0 (receiver v2, 429120b). Trước đó: receiver bản local ghi sẵn token/mã chung/Wi-Fi cho bản release (7e774d7), CI lấy platform ch32v từ git ghim commit + bỏ CR khi đọc fw_version.h. Hiếu bấm V11, receiver lên bản mới sau ~1 phút (24/12).
+- [ ] 13. Test OTA sender + CH32 chung một release: tag v1.2.0 (tx 2, ch32 2; offset VCC 70, logs phát 8 dBm, thêm vcc_now). Cần pin phao >= 3,2 V. Kiểm V10 = "rx 2 / tx 2 / ch32 2".
+- [ ] 14. Thử rút pin giữa lúc nạp CH32 (chế độ cứu), cần thì tag v1.3.0 (ch32 v3).
 - [ ] 11. Thư viện ch32v003_power: bỏ chia 64 bit, thêm POWER_ENABLE_TIMER. Commit 287eabe nhánh `fix/no-64bit-div` ở /mnt/data/projects/hardware/ch32v003_power (v2.0.6), test host khớp 100%, app phao bớt 2500 B. Chờ Hiếu duyệt push + tag v2.0.6.

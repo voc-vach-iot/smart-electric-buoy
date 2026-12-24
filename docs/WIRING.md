@@ -35,7 +35,7 @@ Không có giá trị R, diode nào khác trong repo.
 ## 2. Nguồn
 
 - Sender lắp trên breadboard mini; ESP-01S cắm qua module đế ra chân "ESP01 Breakout" (chỉ đổi 2×4 chân thành 1 hàng chân cắm breadboard, có sẵn 1 tụ lọc nguồn, không có ổn áp). Thứ tự chân trên đế: RXD, GP0, GP2, GND / VCC, RST, CHPD, TXD.
-- Sender: pin → LDO HT7333 → rail 3.3 V. Rail này cấp CH32V003 (VDD) và qua khóa PNP SS8550 cấp ESP-01S. Điện áp đọc bằng ADC_VCC của ESP-01S (rail sau SS8550, không phải pin trực tiếp). ESP đo trước khi bật WiFi/ESP-NOW nên rail chưa bị dòng phát sóng làm sụt; số đọc lệch đồng hồ khoảng 40-80 mV nên không bù offset (`VCC_SS8550_OFFSET` = 0, config.h:46). Trước đây đo lúc RF chạy, rail sụt ~200 mV nên phải bù 175 mV mà vẫn chỉ báo 80-87%.
+- Sender: pin → LDO HT7333 → rail 3.3 V. Rail này cấp CH32V003 (VDD) và qua khóa PNP SS8550 cấp ESP-01S. Điện áp đọc bằng ADC_VCC của ESP-01S (rail sau SS8550, không phải pin trực tiếp). ESP đo trước khi bật WiFi/ESP-NOW nên rail chưa bị dòng phát sóng làm sụt; số đọc thấp hơn rail 3.3 V khoảng 50-90 mV (sụt qua SS8550 + sai số ADC_VCC) nên bù `VCC_SS8550_OFFSET` = 70 (config.h, 24/12). Lúc phát Wi-Fi 20,5 dBm chân ESP chỉ còn ~3012 mV (rail ~3310) do SS8550 bão hòa kém (R base 330 Ω); chế độ logs phát 8 dBm để đỡ sụt. Trước đây đo lúc RF chạy, rail sụt ~200 mV nên phải bù 175 mV mà vẫn chỉ báo 80-87%.
 - Receiver: 220VAC → AC-DC 5V 1A → module ESP-01S relay (5V). 220VAC cũng cấp cho contactor. ESP-01 lấy 3.3 V từ IC ổn áp AMS1117 có sẵn trên module relay.
 
 ## 3. Bảng kết nối (Sender)

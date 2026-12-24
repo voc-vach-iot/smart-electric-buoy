@@ -693,14 +693,22 @@ static const char* wakeReasonText(const uint8_t r)
     }
 }
 
+// VCC đo ngay lúc mở trang (Wi-Fi đang phát), để so với đồng hồ cùng thời điểm
+static uint16_t vccNow()
+{
+    uint32_t acc = 0;
+    for (uint8_t i = 0; i < 8; i++) acc += EspClass::getVcc();
+    return acc / 8;
+}
+
 static void handleLogsJson()
 {
     char buf[200];
     snprintf(buf, sizeof(buf),
              "{\"wake\":%u,\"noack\":%u,\"fail\":%u,\"float_err\":%u,\"last_wake\":%u,"
-             "\"vcc_mv\":%u,\"fw\":%u,\"ch32\":%u,\"remain_s\":%lu}",
+             "\"vcc_mv\":%u,\"vcc_now\":%u,\"fw\":%u,\"ch32\":%u,\"remain_s\":%lu}",
              myData.log_wake, myData.log_noack, myData.log_fail, myData.log_float, myData.log_last,
-             myData.vcc_mv, FW_VERSION_SENDER, myData.ch32_ver, logsRemainS());
+             myData.vcc_mv, vccNow(), FW_VERSION_SENDER, myData.ch32_ver, logsRemainS());
     logsServer->send(200, "application/json", buf);
 }
 
@@ -720,13 +728,14 @@ static void handleLogsRoot()
              "<tr><td>Gửi ESP-NOW lỗi</td><td>%u</td></tr>"
              "<tr><td>Lỗi phao (cả 2 cùng đóng)</td><td>%u</td></tr>"
              "<tr><td>Lý do thức gần nhất</td><td>%s</td></tr>"
-             "<tr><td>VCC</td><td>%u mV</td></tr>"
+             "<tr><td>VCC lúc thức (trước Wi-Fi)</td><td>%u mV</td></tr>"
+             "<tr><td>VCC bây giờ (đang phát Wi-Fi, thô)</td><td>%u mV</td></tr>"
              "<tr><td>Phiên bản sender / CH32</td><td>%u / %u</td></tr>"
              "<tr><td>Thời gian còn lại</td><td>%lu s</td></tr></table>"
              "<form action=\"/exit\"><button>Thoát</button></form>"
              "<p><a href=\"/json\">JSON</a></p></body></html>",
              myData.log_wake, myData.log_noack, myData.log_fail, myData.log_float, wakeReasonText(myData.log_last),
-             myData.vcc_mv, FW_VERSION_SENDER, myData.ch32_ver, logsRemainS());
+             myData.vcc_mv, vccNow(), FW_VERSION_SENDER, myData.ch32_ver, logsRemainS());
     logsServer->send(200, "text/html; charset=utf-8", buf);
 }
 
@@ -750,6 +759,7 @@ static void handleLogsExit()
     char ssid[20];
     snprintf(ssid, sizeof(ssid), "Phao-Logs-%02X%02X", mac[4], mac[5]);
 
+    WiFi.setOutputPower(LOGS_AP_TX_POWER_DBM);
     WiFi.mode(WIFI_AP);
     WiFi.softAP(ssid);
     DBG_PRINTF("Dbg: Logs AP %s, IP %s\n", ssid, WiFi.softAPIP().toString().c_str());
@@ -922,7 +932,7 @@ void setup()
     if (avg > BATTERY_MAX) avg = BATTERY_MAX;
     if (avg < BATTERY_CRITICAL) avg = BATTERY_CRITICAL;
     myData.battery_voltage = avg;
-    myData.vcc_mv = vcc_acc / 8; // VCC thô để receiver quyết định OTA
+    myData.vcc_mv = vcc_acc / 8 + VCC_SS8550_OFFSET; // VCC đã hiệu chỉnh, chưa kẹp BATTERY_MAX, để receiver quyết định OTA
     myData.fw_version = FW_VERSION_SENDER;
     DBG_PRINTF("Dbg: VCC = %d mV\n", myData.battery_voltage);
 

@@ -98,7 +98,7 @@ static_assert(sizeof(ota_message) == 108, "ota_message đổi kích thước: se
 // GPIO0 không dùng (core để INPUT, trở kéo lên trên module giữ HIGH lúc boot)
 #define LINK_WAIT_FRAME_MS 1500 // Chờ khung đầu từ CH32 tối đa chừng này (CH32 lặp mỗi ~5 ms từ ~200 ms sau cấp nguồn)
 #define LINK_WAIT_FRAME_AFTER_OTA_MS 60000 // Sau reset mềm do OTA (0xA5): CH32 im ESP_REBOOT_QUIET_MS (45 s) tính từ 0xA5 rồi mới lặp khung
-#define VCC_SS8550_OFFSET 0 // Đo trước khi bật WiFi nên không cần bù (cũ: 175 khi đo lúc RF chạy)
+#define VCC_SS8550_OFFSET 70 // Bù sụt qua SS8550 + sai số ADC_VCC để hiển thị theo rail 3.3 V: đo trước WiFi đọc 3220-3262, rail 3310 (24/12). Ước lượng, chờ đo lại bằng vcc_now trang logs
 
 // ============================================================================
 // CẤU HÌNH THỜI GIAN VÀ RETRY (DỄ DÀNG ĐIỀU CHỈNH)
@@ -120,6 +120,7 @@ static_assert(sizeof(ota_message) == 108, "ota_message đổi kích thước: se
 #define SENDER_WIFI_TIMEOUT_MS  20000
 #define SENDER_OTA_HOLD_MS      20000 // Gửi lại 0xA3 mỗi chừng này để CH32 giữ nguồn (mỗi 0xA3 gia hạn lại 120 s)
 #define LOGS_AP_DURATION_MS     180000 // Chế độ logs: giữ softAP Phao-Logs-XXXX chừng này rồi tắt
+#define LOGS_AP_TX_POWER_DBM    8.0f  // Chế độ logs: chỉ đọc khi đứng gần phao, phát yếu cho đỡ sụt áp và tốn pin (ESP-NOW/OTA vẫn 20.5)
 
 // --- Cập nhật CH32 qua updater (ch32_boot_protocol.h) ---
 #define LINK_V1_GRACE_MS        20    // Thấy khung kiểu cũ (thiếu byte phiên bản) thì chờ thêm chừng này xem có khung mới không
