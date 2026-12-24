@@ -113,7 +113,7 @@ static int16_t linkRxByte(const uint32_t window_us)
     {
         if (GPIOA->INDR & (1u << LINK_RX_PA_BIT)) continue;
 
-        // Thấy cạnh xuống: kiểm lại giữa bit start, nếu đã lên HIGH là xung nhiễu (vd GPIO0 nhấp nháy lúc boot)
+        // Thấy cạnh xuống: kiểm lại giữa bit start, nếu đã lên HIGH là xung nhiễu
         const uint32_t ts = SysTick->CNT;
         waitUntil(ts + RX_BIT_TICKS / 2);
         if (GPIOA->INDR & (1u << LINK_RX_PA_BIT)) continue;
@@ -135,7 +135,7 @@ static void setup()
 {
     // 0. Pad không đưa ra chân của J4M6 (SOP8) để mặc định Input thả nổi -> dẫn xuyên khi Standby (~60µA).
     //    Chỉ đặt ANALOG các pad này; KHÔNG đụng PA1/PA2/PC1/PC2/PC4/PD1 và pad nối chung PD4/PD5/PD6
-    //    (PC1/PC4 ANALOG thì phao không đánh thức được; PA2 thả nổi thì ESP vào chế độ nạp do GPIO0 LOW).
+    //    (PC1/PC4 ANALOG thì phao không đánh thức được; PA2 nối GPIO2 của ESP, phải HIGH lúc ESP boot).
     static const uint8_t unbondedC[] = {0, 3, 5, 6, 7};
     static const uint8_t unbondedD[] = {0, 2, 3, 7};
     for (uint8_t i = 0; i < sizeof(unbondedC); i++) pinModePort(GPIOC, unbondedC[i], ANALOG);
@@ -235,13 +235,29 @@ static FloatState_t readFloatStable()
     return FLOAT_STATE_NONE;
 }
 
-// Cấp nguồn ESP, lặp khung UART tới khi ESP trả lời, chờ 0xA1/0xA2 rồi ngắt nguồn ESP.
-// Chế độ logs: ESP phát softAP và gửi 0xA3 định kỳ để giữ nguồn, xong thì trả 0xA1
-static void sendStateToEsp(const FloatState_t state)
+// Số lần ESP tự khởi động lại (0xA5) trong lần thức hiện tại, loop() đặt lại khi thức
+static uint8_t espRebootsThisWake = 0;
+
+static uint8_t floatCode(const FloatState_t state)
 {
-    const uint8_t code = state == FLOAT_STATE_EMPTY ? LINK_CH_FLOAT_EMPTY
-                       : state == FLOAT_STATE_FULL  ? LINK_CH_FLOAT_FULL
-                                                    : LINK_CH_MODE_LOGS;
+    return state == FLOAT_STATE_EMPTY ? LINK_CH_FLOAT_EMPTY
+         : state == FLOAT_STATE_FULL  ? LINK_CH_FLOAT_FULL
+                                      : LINK_CH_MODE_LOGS;
+}
+
+// Giữ nguồn ESP, không nghe PA2 (ESP đang reset mềm: ROM + eboot in log 74880 ra GPIO2, eboot chép ảnh mới)
+static void waitEspRebootQuiet()
+{
+    for (uint32_t t = 0; t < ESP_REBOOT_QUIET_MS; t += 100) delayMs(100);
+}
+
+// Cấp nguồn ESP, lặp khung UART tới khi ESP trả lời, chờ 0xA1/0xA2 rồi ngắt nguồn ESP.
+// Chế độ logs: ESP phát softAP và gửi 0xA3 định kỳ để giữ nguồn, xong thì trả 0xA1.
+// 0xA5 (sender vừa OTA xong, tự reset mềm để eboot chép ảnh): giữ nguồn, im ESP_REBOOT_QUIET_MS, đọc lại phao rồi lặp khung lại.
+// Trả trạng thái phao đã gửi thật (có thể khác state nếu phao đổi trong lúc ESP khởi động lại)
+static FloatState_t sendStateToEsp(FloatState_t state)
+{
+    uint8_t code = floatCode(state);
     // Chế độ logs gửi lý do thức của lần trước (để trang logs còn ý nghĩa), ghi 0x03 sau khi xong
     if (code != LINK_CH_MODE_LOGS) logs.lastWake = code;
     printf("-> [LOG]: Gui trang thai %d qua UART\r\n", code);
@@ -249,7 +265,7 @@ static void sendStateToEsp(const FloatState_t state)
     // [BƯỚC 1]: ĐÁNH THỨC ESP-01S (cấp nguồn). PD6 đang LOW, PA2 làm input kéo lên (ESP không kéo thì idle HIGH)
     pinMode(PIN_ESP_ACK_WAIT, INPUT_PULLUP);
     digitalWrite(PIN_ESP_POWER, ESP_POWER_ON);
-    // GPIO0 của ESP8266 tự nhấp nháy LOW trong lúc boot (~36-95 ms), ESP cũng chưa mở Serial: chưa gửi/nghe gì
+    // ROM ESP8266 in log boot ra cả GPIO2 (U1TXD, 74880 baud) trong vài chục ms đầu, ESP cũng chưa mở Serial: chưa gửi/nghe gì
     delayMs(ESP_BOOT_IGNORE_MS);
 
     // [BƯỚC 2]: Lặp khung mỗi ~5 ms tới khi ESP trả 0xA0 (CH32 không biết lúc nào ESP mở Serial xong nên lặp là cách chắc nhất).
@@ -258,8 +274,13 @@ static void sendStateToEsp(const FloatState_t state)
     uint32_t limit_ms = ESP_REPLY_TIMEOUT_MS;
     uint32_t elapsed_ms = ESP_BOOT_IGNORE_MS;
     uint8_t gotAck = 0;
-    uint8_t replied = 0; // Đã nghe được byte hợp lệ nào từ ESP chưa
-    int8_t result = 0;   // 1 xong, -1 lỗi gửi
+    uint8_t replied = 0;     // Đã nghe được byte hợp lệ nào từ ESP chưa
+    int8_t result = 0;       // 1 xong, -1 lỗi gửi
+    uint8_t afterReboot = 0; // Đang ở pha sau 0xA5: mọi lệnh phải tới 2 lần liền
+    // Lệnh cần xác nhận (0xA4, 0xA5, và mọi lệnh ở pha sau 0xA5) phải tới 2 lần liền, không xen byte khác, cách nhau
+    // <= ESP_CMD_CONFIRM_MS. ESP reset (crash/WDT/0xA5) thì ROM in log 74880 ra GPIO2, đọc ở 19200 ra byte bất kỳ
+    int16_t pendCode = -1;
+    uint32_t pendAt = 0;
 
     while (elapsed_ms < limit_ms && result == 0)
     {
@@ -275,6 +296,18 @@ static void sendStateToEsp(const FloatState_t state)
             r = linkRxByte(1000);
             elapsed_ms += 1;
         }
+        if (r < 0) continue;
+
+        if (afterReboot || r == LINK_ESP_CH32_UPDATE || r == LINK_ESP_REBOOT)
+        {
+            if (pendCode != r || elapsed_ms - pendAt > ESP_CMD_CONFIRM_MS)
+            {
+                pendCode = r;
+                pendAt = elapsed_ms;
+                continue;
+            }
+        }
+        pendCode = -1;
 
         switch (r)
         {
@@ -294,6 +327,32 @@ static void sendStateToEsp(const FloatState_t state)
                 linkTxFlush();
                 __disable_irq();
                 ((void (*)(void))CH32_BOOT_UPDATE_ENTRY)();
+            }
+            break;
+        case LINK_ESP_REBOOT:
+            // ESP đã reset mềm, eboot có thể đang chép ảnh: TUYỆT ĐỐI không cắt nguồn trước khi hết quãng im
+            replied = 1;
+            printf("-> [LOG]: ESP tu khoi dong lai (OTA sender)\r\n");
+            waitEspRebootQuiet();
+            if (espRebootsThisWake >= ESP_REBOOT_MAX_PER_WAKE)
+            {
+                result = 1; // Đã khởi động lại đủ số lần: eboot xong rồi mới cắt, bản mới báo ở lần thức sau
+                break;
+            }
+            espRebootsThisWake++;
+            afterReboot = 1;
+            gotAck = 0;
+            elapsed_ms = 0;
+            limit_ms = ESP_REBOOT_TIMEOUT_MS - ESP_REBOOT_QUIET_MS; // Tổng ESP_REBOOT_TIMEOUT_MS tính từ 0xA5
+            if (code != LINK_CH_MODE_LOGS)
+            {
+                const FloatState_t now = readFloatStable();
+                if (now == FLOAT_STATE_EMPTY || now == FLOAT_STATE_FULL)
+                {
+                    state = now;
+                    code = floatCode(now);
+                    logs.lastWake = code;
+                }
             }
             break;
         default: break;
@@ -318,10 +377,11 @@ static void sendStateToEsp(const FloatState_t state)
     // [BƯỚC 3]: TẮT NGUỒN ESP
     digitalWrite(PIN_ESP_POWER, ESP_POWER_OFF);
     linkTxIdleLow(); // PD6 về LOW
-    pinMode(PIN_ESP_ACK_WAIT, OUTPUT); // Khóa chân PA2 ở OUTPUT LOW để bảo vệ Bootrom (GPIO0 không bị kéo lên khi ESP bật lại)
+    pinMode(PIN_ESP_ACK_WAIT, OUTPUT); // ESP tắt: khóa PA2 ở LOW (không thả nổi, không cấp ngược qua GPIO2). Bật lại thì về INPUT_PULLUP trước
     digitalWrite(PIN_ESP_ACK_WAIT, LOW);
     if (code == LINK_CH_MODE_LOGS) logs.lastWake = code;
     printf("-> [LOG]: Da ngat nguon ESP.\r\n");
+    return state;
 }
 
 static void loop()
@@ -362,6 +422,7 @@ static void loop()
 
     printf("\r\n===============================================\r\n");
     logs.wake++;
+    espRebootsThisWake = 0;
 
     // Gửi tới khi trạng thái phao thật khớp với lần gửi gần nhất: phao đổi trạng thái trong lúc đang gửi
     // sẽ không còn cạnh lên nào đánh thức nữa (powerStandby xóa cờ EXTI), nên phải đọc lại trước khi ngủ
@@ -383,8 +444,7 @@ static void loop()
         }
         if (state == lastSentState) break;
 
-        sendStateToEsp(state);
-        lastSentState = state;
+        lastSentState = sendStateToEsp(state);
     }
 
     printf("===============================================\r\n\r\n");

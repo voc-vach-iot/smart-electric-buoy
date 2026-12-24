@@ -4,7 +4,6 @@
 #ifndef SENDER_TX_POWER_DBM
 #define SENDER_TX_POWER_DBM 20.5
 #endif
-#include <SoftwareSerial.h>
 #include <EEPROM.h>
 #include <user_interface.h>
 #include <ESP8266HTTPClient.h>
@@ -179,8 +178,17 @@ static bool scanAndDiscover()
     return false;
 }
 
-// Serial mềm chỉ TX trên GPIO0 -> PA2 của CH32. Idle HIGH nên không làm ESP vào chế độ nạp lúc boot
-static SoftwareSerial linkTx(-1, PIN_MCU_ACK);
+// UART1 phần cứng, chỉ TX, trên GPIO2 -> PA2 của CH32 (PIN_MCU_ACK). Idle HIGH (GPIO2 phải HIGH lúc boot).
+// Chỉ mở trong setup() nên chân chỉ thành U1TXD sau khi boot xong (trước đó core để INPUT, xem link_protocol.h)
+#define linkTx Serial1
+
+// Mọi lệnh ESP->CH32 gửi 2 lần liền: app CH32 mới cần 2 lần cho 0xA4/0xA5 và mọi lệnh sau 0xA5 (lọc rác log ROM trên GPIO2)
+static void linkSend(const uint8_t code)
+{
+    linkTx.write(code);
+    delay(LINK_CMD_REPEAT_GAP_MS);
+    linkTx.write(code);
+}
 
 // waitFrameFromCh32() trả giá trị này khi CH32 đang ở updater (READY, payload ở bootReady) thay vì khung trạng thái
 #define FRAME_UPDATER_READY 0xFF
@@ -215,8 +223,11 @@ static uint8_t waitFrameFromCh32()
     bool haveV1 = false;
     unsigned long v1At = 0;
     ch32_boot_rx_t boot = {};
+    // Vừa tự reset mềm sau OTA (0xA5): CH32 đang im ESP_REBOOT_QUIET_MS (tính từ 0xA5, gồm lúc eboot chép ảnh) nên chờ lâu hơn
+    const unsigned long waitMs = ESP.getResetInfoPtr()->reason == REASON_SOFT_RESTART ? LINK_WAIT_FRAME_AFTER_OTA_MS
+                                                                                      : LINK_WAIT_FRAME_MS;
     const unsigned long start = millis();
-    while (haveV1 || millis() - start < LINK_WAIT_FRAME_MS)
+    while (haveV1 || millis() - start < waitMs)
     {
         if (haveV1 && millis() - v1At >= LINK_V1_GRACE_MS)
         {
@@ -257,8 +268,8 @@ static void ackGotFrame()
 {
     for (uint8_t i = 0; i < 10; i++)
     {
-        linkTx.write(LINK_ESP_GOT);
-        delay(8);
+        linkSend(LINK_ESP_GOT);
+        delay(5);
         if (!Serial.available()) break;
         while (Serial.available()) Serial.read();
     }
@@ -270,7 +281,7 @@ static void ackGotFrame()
     EspClass::wdtFeed();
 
     DBG_PRINTF("Dbg: Finishing, send code 0x%02X to CH32...\n", code);
-    linkTx.write(code);
+    linkSend(code);
     delay(SHUTDOWN_DELAY_MS);
 
     EspClass::wdtFeed();
@@ -284,7 +295,7 @@ static void ackGotFrame()
 
     while (true)
     {
-        linkTx.write(code);
+        linkSend(code);
         delay(5);
         EspClass::wdtFeed();
     }
@@ -296,7 +307,7 @@ static void holdPower()
     static unsigned long last = 0;
     if (last == 0 || millis() - last >= SENDER_OTA_HOLD_MS)
     {
-        linkTx.write(LINK_ESP_OTA_HOLD);
+        linkSend(LINK_ESP_OTA_HOLD);
         last = millis() | 1;
     }
     EspClass::wdtFeed();
@@ -337,7 +348,9 @@ static void wifiOff()
 
 // Tới đây gói trạng thái phao ĐÃ được receiver ACK. Kết nối Wi-Fi của receiver, tải sender.bin.gz từ GitHub
 // (Updater của core nhận ảnh gzip, kiểm chỗ trống theo kích thước nén, eboot giải nén khi khởi động lại).
-// Thành công: ghi flash xong, báo xong để CH32 cắt nguồn, bản mới chạy ở lần thức sau. Lỗi: 0xA2 (CH32 cắt nguồn)
+// Thành công: báo 0xA5 rồi reset mềm. Lệnh chép ảnh của eboot nằm trong RTC memory, MẤT nếu cắt nguồn (core_esp8266_eboot_command.cpp),
+// nên không để CH32 cắt nguồn: CH32 giữ nguồn qua lúc eboot chép, rồi bản mới gửi khung (kèm phiên bản mới) ngay trong lần thức này.
+// Lỗi: 0xA2 (CH32 cắt nguồn)
 [[noreturn]] static void runOtaThenShutdown()
 {
     if (!connectOtaWifi(holdPower)) finishAndShutdown(LINK_ESP_SEND_FAIL);
@@ -347,11 +360,16 @@ static void wifiOff()
     holdPower();
 
     ESPhttpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-    ESPhttpUpdate.rebootOnUpdate(false); // Tự báo CH32 trước khi tắt, không reboot (CH32 đã ngừng lặp khung nên reboot sẽ báo lỗi)
+    ESPhttpUpdate.rebootOnUpdate(false); // Tự báo CH32 (0xA5) rồi mới reset
     ESPhttpUpdate.onProgress([](int, int) { holdPower(); });
     const t_httpUpdate_return ret = ESPhttpUpdate.update(client, UPDATE_BASE_URL "sender.bin.gz");
     DBG_PRINTF("Dbg: OTA result %d\n", ret);
-    finishAndShutdown(ret == HTTP_UPDATE_OK ? LINK_ESP_DONE : LINK_ESP_SEND_FAIL);
+    if (ret != HTTP_UPDATE_OK) finishAndShutdown(LINK_ESP_SEND_FAIL);
+    linkSend(LINK_ESP_REBOOT);
+    linkTx.flush();
+    DBG_FLUSH();
+    ESP.restart();
+    while (true) {}
 }
 
 // ---------- Cập nhật CH32 (docs/ch32-updater.md, include/ch32_boot_protocol.h) ----------
@@ -491,7 +509,8 @@ static void bootSend(const uint8_t cmd, const uint8_t* payload, const uint8_t le
 {
     uint8_t f[CH32_BOOT_FRAME_OVERHEAD + CH32_BOOT_LEN_PAGE];
     const uint32_t n = ch32_boot_frame(f, CH32_BOOT_SOF_REQ, cmd, payload, len);
-    linkTx.write(f, n); // Gửi liền một lượt: updater chỉ chịu hở <= 5 ms giữa 2 byte
+    linkTx.write(f, n); // Gửi liền một lượt: updater chỉ chịu hở <= 5 ms giữa 2 byte (FIFO UART1 giữ nhịp, không bị WiFi chen)
+    linkTx.flush();     // Chờ ra hết rồi mới tính giờ chờ trả lời (như serial mềm cũ)
 }
 
 // Chờ một khung từ updater tối đa timeoutMs. Trả mã khung (0 nếu hết giờ), payload chép vào pl (6 B)
@@ -614,7 +633,8 @@ static void bootKeepAlive()
     {
         holdPower();
         while (Serial.available()) Serial.read();
-        linkTx.write(LINK_ESP_CH32_UPDATE);
+        // App cũ vào updater ngay byte đầu, byte sau updater bỏ qua (không phải SOF 0x5A)
+        linkSend(LINK_ESP_CH32_UPDATE);
         uint8_t pl[CH32_BOOT_LEN_READY];
         entered = bootRecv(pl, CH32_ENTER_WAIT_MS) == CH32_BOOT_RSP_READY;
     }
@@ -880,9 +900,10 @@ static void syncSecretKey()
 
 void setup()
 {
-    // Serial phần cứng nhận khung từ CH32 (RX = GPIO3). Debug in chung cổng này (TX = GPIO1)
+    // UART0 nhận khung từ CH32 (RX = GPIO3); TX = GPIO1 chỉ để debug (DBG_*), cùng baud
     Serial.begin(LINK_BAUD_CH32_TO_ESP, SERIAL_8N1, SERIAL_FULL);
-    linkTx.begin(LINK_BAUD_ESP_TO_CH32);
+    // UART1 chỉ TX (GPIO2) gửi mã/khung updater sang CH32. Mở ở đây: ROM đã in log boot ra GPIO2 xong từ lâu
+    linkTx.begin(LINK_BAUD_ESP_TO_CH32, SERIAL_8N1, SERIAL_TX_ONLY);
     syncSecretKey();
 
     // Giảm công suất RF để tiết kiệm pin

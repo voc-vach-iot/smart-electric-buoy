@@ -23,7 +23,7 @@
  *
  * KHUNG (hai chiều cùng dạng):  [SOF][mã][payload, độ dài cố định theo mã][CRC32 LE 4 byte]
  *   CRC32 (ch32_crc32) tính trên [mã][payload], không gồm SOF.
- *   ESP -> CH32: SOF 0x5A, serial mềm GPIO0 -> PA2, 19200 8N1 (updater nhận bit-bang).
+ *   ESP -> CH32: SOF 0x5A, UART1 TX GPIO2 -> PA2, 19200 8N1 (updater nhận bit-bang).
  *   CH32 -> ESP: SOF 0xA5, USART1 TX PD6 -> RX ESP, 115200 8N1.
  *   SOF khác hẳn byte của giao thức app (link_protocol.h: 0x01-0x04 và 0xA0-0xA4) nên sender phân biệt được.
  *   Phía ESP dựng khung bằng ch32_boot_frame()/ch32_boot_page_payload() và nhận bằng ch32_boot_rx_feed() ở cuối file
@@ -135,7 +135,7 @@ typedef struct
 #define CH32_BOOT_ERR_UNKNOWN 7 // Mã lệnh lạ
 
 // Thời gian
-#define CH32_BOOT_ESP_BOOT_MS          200    // Chế độ cứu: bật ESP rồi chờ (GPIO0 nhấp nháy lúc boot) mới nghe
+#define CH32_BOOT_ESP_BOOT_MS          200    // Chế độ cứu: bật ESP rồi chờ (ROM in log boot ra GPIO2 ở 74880) mới nghe
 #define CH32_BOOT_READY_PERIOD_MS      100    // Chu kỳ READY tự phát khi chưa liên lạc
 #define CH32_BOOT_CONTACT_TIMEOUT_MS   20000UL // Không có khung hợp lệ nào kể từ lúc vào -> bỏ phiên
 #define CH32_BOOT_IDLE_TIMEOUT_MS      30000UL // Đã liên lạc, quá lâu không có khung hợp lệ -> bỏ phiên
