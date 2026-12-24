@@ -1,6 +1,10 @@
 #include "config.h"
 #include <ESP8266WiFi.h>
 #include <espnow.h>
+
+#ifndef SENDER_TX_POWER_DBM
+#define SENDER_TX_POWER_DBM 20.5
+#endif
 #include <EEPROM.h>
 #include <user_interface.h>
 
@@ -187,8 +191,8 @@ void setup()
     pinMode(PIN_LEVEL_INPUT, INPUT);
     delay(2);
 
-    // Giảm công suất RF để tiết kiệm pin
-    WiFi.setOutputPower(17);
+    // Công suất RF (dBm, 0-20.5). Đổi khi đo năng lượng: -D SENDER_TX_POWER_DBM=20.5
+    WiFi.setOutputPower(SENDER_TX_POWER_DBM);
 
     DBG_BEGIN(74880, SERIAL_8N1, SERIAL_TX_ONLY);
     DBG_PRINTLN("\n\n--- SENDER (NO RTC) ---");
