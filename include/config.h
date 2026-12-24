@@ -61,6 +61,8 @@ typedef struct struct_message
 
 // Chế độ cứu: updater CH32 báo app hỏng. Gói này không điều khiển bơm; receiver trả ota = OTA_CH32 nếu VCC đủ
 #define MSG_FLAG_CH32_RESCUE 0x01
+// Tin khởi động của app CH32 (LINK_CH_BOOT_REPORT): chỉ báo phiên bản/VCC/logs, receiver bỏ qua status, không đổi bơm
+#define MSG_FLAG_REPORT_ONLY 0x02
 
 // DATA_ACK có kèm lệnh OTA (dùng thay struct_message khi có bản sender mới). Hai trường đầu giống struct_message.
 // RỦI RO: SSID/mật khẩu Wi-Fi gửi PLAINTEXT qua ESP-NOW unicast, ai nghe được gói này (rất gần, đúng lúc có update)

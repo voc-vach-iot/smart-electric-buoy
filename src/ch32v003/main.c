@@ -17,7 +17,7 @@ typedef struct
     uint16_t noAck;    // ESP không trả lời trong thời gian chờ
     uint16_t sendFail; // ESP báo lỗi gửi (0xA2)
     uint16_t floatErr; // Cả 2 phao cùng đóng >= FLOAT_ERR_HOLD_MS
-    uint8_t lastWake;  // Lý do thức gần nhất: LINK_CH_FLOAT_EMPTY/FULL/LINK_CH_MODE_LOGS, 0 = chưa có
+    uint8_t lastWake;  // Lý do thức gần nhất: LINK_CH_FLOAT_EMPTY/FULL/LINK_CH_MODE_LOGS/LINK_CH_BOOT_REPORT, 0 = chưa có
 } LogCounters_t;
 
 static LogCounters_t logs;
@@ -165,7 +165,8 @@ typedef enum
     FLOAT_STATE_EMPTY,    // Phao cạn đóng -> BẬT BƠM
     FLOAT_STATE_FULL,     // Phao đầy đóng -> TẮT BƠM
     FLOAT_STATE_BOTH,     // Cả 2 phao cùng đóng (chỉ là trạng thái thô, xem measureBothHold)
-    FLOAT_STATE_LOGS      // Nối tắt 2 chân phao LOGS_HOLD_MIN_MS..FLOAT_ERR_HOLD_MS rồi thả: chế độ logs
+    FLOAT_STATE_LOGS,     // Nối tắt 2 chân phao LOGS_HOLD_MIN_MS..FLOAT_ERR_HOLD_MS rồi thả: chế độ logs
+    FLOAT_STATE_BOOT      // App vừa khởi động (nạp/thay pin/sụt nguồn): chỉ báo phiên bản/VCC/logs, không đổi bơm
 } FloatState_t;
 
 // Trạng thái đã gửi gần nhất (RAM được giữ trong Standby), NONE = chưa gửi lần nào
@@ -242,6 +243,7 @@ static uint8_t floatCode(const FloatState_t state)
 {
     return state == FLOAT_STATE_EMPTY ? LINK_CH_FLOAT_EMPTY
          : state == FLOAT_STATE_FULL  ? LINK_CH_FLOAT_FULL
+         : state == FLOAT_STATE_BOOT  ? LINK_CH_BOOT_REPORT
                                       : LINK_CH_MODE_LOGS;
 }
 
@@ -258,7 +260,8 @@ static void waitEspRebootQuiet()
 static FloatState_t sendStateToEsp(FloatState_t state)
 {
     uint8_t code = floatCode(state);
-    // Chế độ logs gửi lý do thức của lần trước (để trang logs còn ý nghĩa), ghi 0x03 sau khi xong
+    // Chế độ logs gửi lý do thức của lần trước (để trang logs còn ý nghĩa), ghi 0x03 sau khi xong.
+    // Tin khởi động ghi 0x05 ngay (trang logs hiện "Khởi động")
     if (code != LINK_CH_MODE_LOGS) logs.lastWake = code;
     printf("-> [LOG]: Gui trang thai %d qua UART\r\n", code);
 
@@ -344,7 +347,8 @@ static FloatState_t sendStateToEsp(FloatState_t state)
             gotAck = 0;
             elapsed_ms = 0;
             limit_ms = ESP_REBOOT_TIMEOUT_MS - ESP_REBOOT_QUIET_MS; // Tổng ESP_REBOOT_TIMEOUT_MS tính từ 0xA5
-            if (code != LINK_CH_MODE_LOGS)
+            // Chỉ tin trạng thái phao mới đọc lại phao; tin logs/khởi động giữ nguyên mã
+            if (code == LINK_CH_FLOAT_EMPTY || code == LINK_CH_FLOAT_FULL)
             {
                 const FloatState_t now = readFloatStable();
                 if (now == FLOAT_STATE_EMPTY || now == FLOAT_STATE_FULL)
@@ -382,6 +386,32 @@ static FloatState_t sendStateToEsp(FloatState_t state)
     if (code == LINK_CH_MODE_LOGS) logs.lastWake = code;
     printf("-> [LOG]: Da ngat nguon ESP.\r\n");
     return state;
+}
+
+// Gửi tới khi trạng thái phao thật khớp với lần gửi gần nhất: phao đổi trạng thái trong lúc đang gửi
+// sẽ không còn cạnh lên nào đánh thức nữa (powerStandby xóa cờ EXTI), nên phải đọc lại trước khi ngủ
+static void sendFloatUntilSettled(const uint8_t maxSends)
+{
+    for (uint8_t sends = 0; sends < maxSends; sends++)
+    {
+        const FloatState_t state = readFloatStable();
+        printf("-> [LOG]: Trang thai phao on dinh: %d (da gui: %d)\r\n", state, lastSentState);
+
+        if (state == FLOAT_STATE_NONE)
+        {
+            printf("-> [LOG]: CANH BAO -> Nhieu hoac phao chua on dinh, bo qua.\r\n");
+            break;
+        }
+        if (state == FLOAT_STATE_LOGS)
+        {
+            // Chế độ logs: không đổi bơm, không tính là trạng thái phao đã gửi; đọc lại phao sau khi xong
+            sendStateToEsp(state);
+            continue;
+        }
+        if (state == lastSentState) break;
+
+        lastSentState = sendStateToEsp(state);
+    }
 }
 
 static void loop()
@@ -424,28 +454,7 @@ static void loop()
     logs.wake++;
     espRebootsThisWake = 0;
 
-    // Gửi tới khi trạng thái phao thật khớp với lần gửi gần nhất: phao đổi trạng thái trong lúc đang gửi
-    // sẽ không còn cạnh lên nào đánh thức nữa (powerStandby xóa cờ EXTI), nên phải đọc lại trước khi ngủ
-    for (uint8_t sends = 0; sends < FLOAT_MAX_SENDS; sends++)
-    {
-        const FloatState_t state = readFloatStable();
-        printf("-> [LOG]: Trang thai phao on dinh: %d (da gui: %d)\r\n", state, lastSentState);
-
-        if (state == FLOAT_STATE_NONE)
-        {
-            printf("-> [LOG]: CANH BAO -> Nhieu hoac phao chua on dinh, bo qua.\r\n");
-            break;
-        }
-        if (state == FLOAT_STATE_LOGS)
-        {
-            // Chế độ logs: không đổi bơm, không tính là trạng thái phao đã gửi; đọc lại phao sau khi xong
-            sendStateToEsp(state);
-            continue;
-        }
-        if (state == lastSentState) break;
-
-        lastSentState = sendStateToEsp(state);
-    }
+    sendFloatUntilSettled(FLOAT_MAX_SENDS);
 
     printf("===============================================\r\n\r\n");
     delayMs(5);
@@ -456,6 +465,22 @@ int main()
     SystemInit();
     delayMs(1000); // Chờ nạp code & ổn định
     setup();
+    // Báo một lần mỗi khi app khởi động (sau nạp, thay pin, sụt nguồn) để receiver biết ngay phiên bản/VCC/logs,
+    // không phải chờ phao đổi trạng thái. Lúc nạp có thể đã lỡ một lần phao cạn/đầy: phao đang cạn/đầy thì gửi như
+    // tin thường (receiver điều khiển bơm theo phao). Còn lại (phao giữa chừng, nối tắt, lỗi phao) gửi tin chỉ báo 0x05,
+    // không vào chế độ logs, lastSentState giữ NONE; lỗi phao (floatErrLatched) để loop() xử lý như cũ.
+    // Không tăng logs.wake (chỉ đếm lần thức từ Standby). Sender vẫn có thể ra lệnh OTA (0xA4/0xA5) trong lần này
+    pinMode(PIN_PUMP_FULL, INPUT_PULLDOWN); // Như lúc thức trong loop(): phao hở thì chân thả nổi
+    pinMode(PIN_PUMP_EMPTY, INPUT_PULLDOWN);
+    delayMs(1);
+    const FloatState_t state = readFloatStable();
+    printf("-> [LOG]: Khoi dong, trang thai phao: %d\r\n", state);
+    if (state == FLOAT_STATE_EMPTY || state == FLOAT_STATE_FULL)
+        lastSentState = sendStateToEsp(state);
+    else
+        sendStateToEsp(FLOAT_STATE_BOOT);
+    // Phao có thể đổi trong lúc đang gửi (nhất là khi có OTA): đọc lại như sau mỗi lần thức
+    sendFloatUntilSettled(FLOAT_MAX_SENDS - 1);
     while (1)
     {
         loop();

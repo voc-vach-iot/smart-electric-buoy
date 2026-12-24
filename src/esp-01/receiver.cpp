@@ -422,6 +422,8 @@ static void handleEspNowData()
         //  - chế độ cứu (MSG_FLAG_CH32_RESCUE): luôn OTA_CH32, không so phiên bản, không tính cooldown.
         // Lệnh nào cũng cần VCC >= OTA_MIN_VCC_MV và receiver đang có Wi-Fi. Cooldown tính riêng cho sender và CH32
         const bool rescue = pendingMsg.flags & MSG_FLAG_CH32_RESCUE;
+        // Tin khởi động của app CH32 (MSG_FLAG_REPORT_ONLY): chỉ cập nhật phiên bản/pin/logs, không đổi bơm; OTA tính như gói thường
+        const bool reportOnly = pendingMsg.flags & MSG_FLAG_REPORT_ONLY;
         const bool canOta = pendingMsg.vcc_mv >= OTA_MIN_VCC_MV && WiFi.status() == WL_CONNECTED;
         const bool senderOld = latestSenderVersion > pendingMsg.fw_version;
         const bool ch32Old = pendingMsg.ch32_ver != 0 && latestCh32Version > pendingMsg.ch32_ver;
@@ -471,22 +473,25 @@ static void handleEspNowData()
             return;
         }
 
-        // Điều khiển Relay: phao báo cạn -> bơm theo phao (xóa hẹn giờ); đầy -> tắt
-        if (pendingMsg.status == 1)
+        // Điều khiển Relay: phao báo cạn -> bơm theo phao (xóa hẹn giờ); đầy -> tắt. Tin khởi động không mang trạng thái phao
+        if (!reportOnly)
         {
-            timerMinutes = 0;
-            pumpMode = MODE_FLOAT;
-            setPump(true, 'P');
-        }
-        else
-        {
-            stopPump();
+            if (pendingMsg.status == 1)
+            {
+                timerMinutes = 0;
+                pumpMode = MODE_FLOAT;
+                setPump(true, 'P');
+            }
+            else
+            {
+                stopPump();
+            }
         }
 
         // Cập nhật trạng thái lên Blynk
         if (WiFi.status() == WL_CONNECTED)
         {
-            pushPumpState();
+            if (!reportOnly) pushPumpState();
             Blynk.virtualWrite(V1, pendingMsg.battery_voltage * 1.0 / 1000.0);
 
             // Tính bằng long rồi mới giới hạn, kẻo giá trị âm (dưới BATTERY_EMPTY_MV) tràn khi ép sang uint8_t
@@ -495,6 +500,9 @@ static void handleEspNowData()
             Blynk.virtualWrite(V2, battery_percentage);
 
             pushVersions();
+            if (reportOnly)
+                logUpdate("🔄 CH32 v" + String(pendingMsg.ch32_ver) + " khởi động (vừa nạp hoặc có điện lại), VCC " +
+                          String(pendingMsg.vcc_mv) + " mV");
             if (otaOrder == OTA_SENDER)
                 logUpdate("⬆ Ra lệnh cập nhật sender v" + String(pendingMsg.fw_version) + " -> v" + String(latestSenderVersion) +
                           " (VCC " + String(pendingMsg.vcc_mv) + " mV)");
@@ -508,12 +516,16 @@ static void handleEspNowData()
                 char logStr[64];
                 snprintf(logStr, sizeof(logStr), "wake=%u,noack=%u,fail=%u,float=%u,last=%s",
                          pendingMsg.log_wake, pendingMsg.log_noack, pendingMsg.log_fail, pendingMsg.log_float,
-                         pendingMsg.log_last == LINK_CH_FLOAT_EMPTY ? "can" : pendingMsg.log_last == LINK_CH_FLOAT_FULL ? "day" : pendingMsg.log_last == LINK_CH_MODE_LOGS ? "logs" : "?");
+                         pendingMsg.log_last == LINK_CH_FLOAT_EMPTY ? "can" : pendingMsg.log_last == LINK_CH_FLOAT_FULL ? "day" : pendingMsg.log_last == LINK_CH_MODE_LOGS ? "logs"
+                         : pendingMsg.log_last == LINK_CH_BOOT_REPORT ? "boot" : "?");
                 Blynk.virtualWrite(V9, logStr);
             }
 
-            const String statusStr = pendingMsg.status == 1 ? "💧 Bồn cạn -> ĐANG BƠM" : "✅ Bồn đầy -> DỪNG BƠM";
-            logPump(statusStr + " (Pin: " + String(battery_percentage) + "%)");
+            if (!reportOnly)
+            {
+                const String statusStr = pendingMsg.status == 1 ? "💧 Bồn cạn -> ĐANG BƠM" : "✅ Bồn đầy -> DỪNG BƠM";
+                logPump(statusStr + " (Pin: " + String(battery_percentage) + "%)");
+            }
         }
     }
 }
@@ -661,7 +673,10 @@ static void checkForUpdate()
     latestCh32Version = max(jsonInt(json, "ch32"), 0);
     if (rv <= FW_VERSION)
     {
-        logUpdate("✔ Receiver đã mới nhất (v" + String(FW_VERSION) + ")");
+        // Kèm phiên bản trên release; phao đang chạy bản cũ (đã biết) thì sẽ được ra lệnh ở lần phao báo tin kế tiếp
+        const bool phaoOld = (senderVer && latestSenderVersion > senderVer) || (ch32Ver && latestCh32Version > ch32Ver);
+        logUpdate("✔ Receiver đã mới nhất (v" + String(FW_VERSION) + "); release: tx " + String(latestSenderVersion) +
+                  ", ch32 " + String(latestCh32Version) + (phaoOld ? " -> sẽ cập nhật khi phao báo tin" : ""));
         return;
     }
 

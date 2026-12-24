@@ -196,7 +196,8 @@ static uint8_t bootReady[CH32_BOOT_LEN_READY]; // [proto][lý do][phiên bản a
 
 static bool isLinkFrame(const uint8_t* f, const uint8_t len)
 {
-    return (f[0] == LINK_CH_FLOAT_EMPTY || f[0] == LINK_CH_FLOAT_FULL || f[0] == LINK_CH_MODE_LOGS) &&
+    return (f[0] == LINK_CH_FLOAT_EMPTY || f[0] == LINK_CH_FLOAT_FULL || f[0] == LINK_CH_MODE_LOGS ||
+            f[0] == LINK_CH_BOOT_REPORT) &&
         f[1] == LINK_CH_LOGS && f[len - 1] == link_xor(f, len - 1);
 }
 
@@ -689,6 +690,7 @@ static const char* wakeReasonText(const uint8_t r)
     case LINK_CH_FLOAT_EMPTY: return "Phao cạn (bật bơm)";
     case LINK_CH_FLOAT_FULL: return "Phao đầy (tắt bơm)";
     case LINK_CH_MODE_LOGS: return "Chế độ logs";
+    case LINK_CH_BOOT_REPORT: return "Khởi động (nạp/mất nguồn)";
     default: return "Chưa có";
     }
 }
@@ -962,6 +964,8 @@ void setup()
     ackGotFrame();
     if (frameState == LINK_CH_MODE_LOGS) runLogsApThenShutdown();
     myData.status = frameState == LINK_CH_FLOAT_EMPTY ? PUMP_ON : PUMP_OFF;
+    // Tin khởi động của CH32: chỉ báo phiên bản/VCC/logs, receiver bỏ qua status (vẫn nhận lệnh OTA như gói thường)
+    if (frameState == LINK_CH_BOOT_REPORT) myData.flags |= MSG_FLAG_REPORT_ONLY;
     DBG_PRINTF("Dbg: Status to send: %s\n", myData.status == PUMP_ON ? "ON" : "OFF");
 
     if (sendToReceiver()) onStatusAcked();

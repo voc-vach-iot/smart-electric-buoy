@@ -67,6 +67,8 @@ Mạch gửi:
 3. ESP nhận khung, trả 0xA0 qua GPIO2, đo pin, gửi ESP-NOW cho mạch nhận.
 4. Nhận được ACK từ mạch nhận, ESP trả 0xA1 (lỗi thì 0xA2). CH32 ngắt nguồn ESP và ngủ lại (quá 10 giây không trả lời thì cưỡng bức ngắt).
 
+Mỗi lần app CH32 khởi động (vừa nạp, thay pin, sụt nguồn), nó báo ngay: phao đang cạn/đầy thì gửi trạng thái như thường, còn lại gửi tin chỉ báo (mã 0x05, cờ `MSG_FLAG_REPORT_ONLY`) để receiver cập nhật phiên bản, pin, logs mà không đổi bơm (xem docs/ch32-updater.md).
+
 Mạch nhận: nhận gói, kiểm mã khóa, trả ACK, đóng relay khi bồn cạn, mở khi bồn đầy, rồi cập nhật Blynk. Bơm tay (nút, widget, V0) luôn chạy theo hẹn giờ; phao báo cạn thì hủy hẹn giờ và chuyển sang bơm tự động.
 
 Virtual pin trên Blynk:
@@ -145,7 +147,7 @@ Hai điểm trong firmware CH32 để giữ dòng ngủ thấp:
 | V6 | Integer | app -> thiết bị | mV ứng với 0% pin (2600-3300, nhỏ hơn V7) |
 | V7 | Integer | app -> thiết bị | mV ứng với 100% pin (2600-3300, lớn hơn V6) |
 | V8 | String | thiết bị -> app | Lịch sử các lượt bơm (tối đa 30); chỉ đọc lại một lần sau khi có điện |
-| V9 | String | thiết bị -> app | Bộ đếm log của phao: `wake=N,noack=N,fail=N,float=N,last=can\|day\|logs\|?` |
+| V9 | String | thiết bị -> app | Bộ đếm log của phao: `wake=N,noack=N,fail=N,float=N,last=can\|day\|logs\|boot\|?` |
 | V10 | String | thiết bị -> app | Phiên bản firmware 3 phần, dạng `rx 2 / tx 2 / ch32 1` (receiver / sender / CH32; `?` khi chưa biết, vd CH32 chạy firmware cũ chưa báo phiên bản). Receiver khôi phục số sender, CH32 từ giá trị cũ trên server sau khi mất điện |
 | V11 | Integer 0/1 | app -> thiết bị | Nút "Kiểm tra cập nhật" (nhấn = 1, receiver tự đặt về 0) |
 

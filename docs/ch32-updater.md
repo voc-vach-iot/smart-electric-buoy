@@ -186,6 +186,11 @@ Thời gian chờ của updater (20 s chưa liên lạc / 30 s im lặng) đủ 
 
 READY lý do 0 lúc sender khởi động (ESP bị reset giữa phiên do app gọi) cũng đi đường này: có ảnh thì nạp, không có thì EXIT, không xin tải.
 
+### Tin khởi động (0x05, FW v3)
+App vừa nạp xong chỉ ngủ chờ phao nên receiver phải đợi lần phao đổi trạng thái mới biết phiên bản mới. Từ v3, mỗi lần app khởi động (sau nạp, thay pin, sụt nguồn) nó đọc phao rồi gửi một lần. Phao đang cạn/đầy thì gửi khung trạng thái như thường (lúc nạp có thể đã lỡ một lần phao đổi; receiver điều khiển bơm như thường, V10 tự cập nhật vì khung có phiên bản). Còn lại (phao giữa chừng, nối tắt, lỗi phao) gửi khung `[0x05][0x04][log...][xor]` (`LINK_CH_BOOT_REPORT`, lý do thức = 0x05), không vào chế độ logs, `lastSentState` giữ NONE. Lần gửi lúc khởi động không tăng bộ đếm thức. Pha 0xA3/0xA4/0xA5 chạy như tin phao (riêng 0xA5 không đọc lại phao cho tin này).
+
+Sender gửi `struct_message` có `MSG_FLAG_REPORT_ONLY` (0x02), `status` = tắt. Receiver bỏ qua `status`: không đổi bơm, không đẩy trạng thái bơm; vẫn cập nhật V1/V2, V10, V9 (`last=boot`), ghi V3 "🔄 CH32 vN khởi động". Lệnh OTA tính như gói thường. Sender cũ (trước v3) không nhận khung 0x05 (trả 0xA2 sau thời gian chờ), nên phải lên sender v3 trước CH32 v3.
+
 ### Còn phải thử trên phần cứng
 1. Toàn bộ luồng: app nhận 0xA4 → READY lý do 0 → nạp 130 trang → app mới chạy, V10 (phần `ch32`) lên phiên bản mới.
 2. Rút pin lúc đang PAGE → cấp nguồn lại vào chế độ cứu → sender nạp lại từ ảnh đã lưu, không bật Wi-Fi.

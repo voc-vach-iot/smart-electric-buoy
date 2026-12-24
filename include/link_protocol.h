@@ -21,6 +21,11 @@
  *   ESP trả 0xA0, không gửi ESP-NOW, phát softAP Phao-Logs-XXXX (trang 192.168.4.1), gửi 0xA3 định kỳ để giữ nguồn
  *   Hết LOGS_AP_DURATION_MS hoặc bấm Thoát -> ESP tắt AP, trả 0xA1 -> CH32 cắt nguồn, ghi lý do thức = 0x03
  *
+ * Khởi động: mỗi lần app CH32 khởi động (sau nạp, thay pin, sụt nguồn) gửi 1 lần. Phao đang cạn/đầy thì gửi khung
+ *   trạng thái như thường (có thể đã lỡ lần phao đổi lúc nạp); còn lại gửi tin chỉ báo [0x05][0x04][log...][xor]
+ *   như tin trạng thái phao (vẫn nhận 0xA3/0xA4/0xA5). Sender gửi ESP-NOW kèm MSG_FLAG_REPORT_ONLY: receiver cập nhật
+ *   phiên bản/pin/logs, không đổi bơm. Lý do thức trong khung là 0x05.
+ *
  * Cập nhật CH32 (bước 7b, docs/ch32-updater.md). Byte cuối của log là phiên bản app CH32 (FW_VERSION_CH32, đọc từ
  * đầu ảnh app), receiver so với "ch32" trong version.json:
  *   Receiver ra lệnh (ota_message.ota = 2) -> ESP giữ nguồn bằng 0xA3, tải ch32.bin vào flash ESP, kiểm xong mới tắt Wi-Fi
@@ -48,6 +53,7 @@
 #define LINK_CH_FLOAT_FULL  0x02 // Phao đầy -> tắt bơm
 #define LINK_CH_MODE_LOGS   0x03 // Chế độ logs: ESP phát softAP xem bộ đếm, không điều khiển bơm
 #define LINK_CH_LOGS        0x04 // Theo sau byte trạng thái: bộ đếm logs
+#define LINK_CH_BOOT_REPORT 0x05 // App CH32 vừa khởi động: chỉ báo phiên bản/VCC/logs, không điều khiển bơm
 
 // ESP -> CH32
 #define LINK_ESP_GOT        0xA0 // Đã nhận khung hợp lệ, CH32 ngừng lặp
