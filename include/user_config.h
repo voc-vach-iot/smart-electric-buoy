@@ -18,9 +18,10 @@
 #define PIN_LINK_TX     MCU_PIN1_PD6
 #define LINK_TX_PD_BIT  6 // PD6, dùng khi cấu hình AF thẳng qua thanh ghi
 
-#define PIN_ESP_ACK_WAIT MCU_PIN3 // PA2: nhận serial mềm từ GPIO0 của ESP (bit-bang)
+#define PIN_ESP_ACK_WAIT MCU_PIN3 // PA2: nhận UART1 TX (GPIO2) của ESP bằng bit-bang. INPUT_PULLUP trước khi bật ESP (GPIO2 phải HIGH lúc boot)
 #define LINK_RX_PA_BIT   2
-#define ESP_BOOT_IGNORE_MS 200 // Chưa gửi/nghe trong lúc ESP boot (GPIO0 nhấp nháy tới ~95 ms)
+#define ESP_BOOT_IGNORE_MS 200 // Chưa gửi/nghe trong lúc ESP boot (ROM in log 74880 baud ra GPIO2 vài chục ms đầu)
+#define ESP_CH32_UPDATE_CONFIRM_MS 1500 // 0xA4 lần 2 phải tới trong chừng này (ESP gửi 2 lần liền; ESP cũ gửi lại sau 1 s)
 #define ESP_REPLY_TIMEOUT_MS 10000UL  // Quá thời gian này không nghe gì từ ESP thì cắt nguồn
 #define ESP_OTA_TIMEOUT_MS   120000UL // Khi ESP báo đang OTA (0xA3)
 #define LINK_FRAME_PERIOD_US 5000     // Chu kỳ lặp khung CH32 -> ESP

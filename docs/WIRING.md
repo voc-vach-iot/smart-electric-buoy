@@ -42,8 +42,9 @@ Không có giá trị R, diode nào khác trong repo.
 
 | Từ | Đến | Net | Ghi chú |
 |---|---|---|---|
-| CH32 PA1 (pin1) | ESP-01S RX (GPIO3) | LEVEL | Trực tiếp, không R nối tiếp, không R kéo. Ghim mức: HIGH = phao đầy (tắt bơm), LOW = cạn (bật bơm). Khớp `PIN_LEVEL_INPUT 3` |
-| CH32 PA2 (pin3) | ESP-01S GPIO0 | ACK | Trực tiếp, không R nối tiếp, không R kéo. ESP kéo LOW báo xong; CH32 dùng INPUT_PULLUP lúc chờ, sau đó OUTPUT LOW |
+| CH32 PD6 (pin1, chung pad PA1) | ESP-01S RX (GPIO3) | LINK_RX | UART CH32→ESP 115200 8N1 (USART1 remap-2). Xem `include/link_protocol.h` |
+| CH32 PA2 (pin3) | ESP-01S GPIO2 | LINK_TX | UART1 TX của ESP (Serial1) 19200 8N1, CH32 nhận bit-bang. **Link v2: trước đây nối GPIO0, nay đổi sang GPIO2.** CH32 để INPUT_PULLUP trước khi cấp nguồn ESP (GPIO2 phải HIGH lúc boot), OUTPUT LOW khi ESP tắt |
+| ESP-01S TX (GPIO1) | (để trống / USB-TTL) | DEBUG | Chỉ để xem log debug, 115200 |
 | CH32 PC2 (pin6) | Base PNP SS8550 | ESP_PWR | LOW = cấp nguồn ESP, HIGH = ngắt. R base 330 Ω; R pull-up base-emitter 100 kΩ |
 | PNP SS8550 collector | ESP-01S VCC + CH_PD/EN + RST (nối chung) | ESP_VCC | Cả ba cùng rail đã chuyển mạch |
 | Phao FULL | CH32 PC1 (pin5) | FLOAT_FULL | Active HIGH, đánh thức rising; 100k pull-down ngoài. Tạm nối cặp A1-A2 (A1 vào 3V3, A2 vào PC1); CHƯA đo, xem ghi chú dưới |
@@ -107,7 +108,7 @@ CH32V003J4M6 (pin ↔ cổng theo ch32v003_gpio_pins.h, J4M6: pin1=PA1, pin3=PA2
 | 8 (PD1) | SWIO / printf | không khai báo trong repo (suy từ lib) |
 | 2, 4 | VSS, VDD | VDD nối rail 3.3 V (xem mục 3) |
 
-ESP-01S sender: GPIO0 = PIN_MCU_ACK (config.h:45), GPIO3 = PIN_LEVEL_INPUT (config.h:46); ADC_VCC (sender.cpp:7).
+ESP-01S sender: GPIO2 = PIN_MCU_ACK (UART1 TX sang CH32), GPIO3 = RX từ CH32, GPIO1 = TX debug, GPIO0 không dùng; ADC_VCC.
 ESP-01 receiver: GPIO0 = RELAY_PIN (config.h:66), GPIO2 = BUTTON_PIN (config.h:77).
 
 ## 6. Lưu ý thiết kế
@@ -119,4 +120,4 @@ Tụ C2 1000 µF ở B+/B- (đầu vào HT7333) bù sụt áp do điện trở t
 ## 7. Chưa rõ / mâu thuẫn
 
 1. Schematic Proteus không chứa ESP/CH32/transistor/relay: không có nguồn đối chiếu.
-2. Đường LEVEL và ACK: không có R. Thứ tự GPIO0 (đã kiểm trong src/ch32v003/main.c): CH32 chuyển chân ACK sang INPUT_PULLUP **trước** khi cấp nguồn ESP (dòng 101–102), nên GPIO0 ở mức HIGH lúc ESP khởi động và ESP chạy bình thường. CH32 bỏ qua ESP_BOOT_IGNORE_MS đầu (GPIO0 tự nháy LOW lúc boot), rồi nhận ACK khi chân LOW liên tục đủ ESP_ACK_STABLE_MS (tối đa 10 s). Chỉ **sau khi đã ngắt nguồn ESP** (dòng 133) chân mới chuyển OUTPUT LOW (dòng 135–136) để không thả nổi, tiết kiệm điện. Không có lúc nào GPIO0 bị kéo LOW khi ESP đang khởi động.
+2. (Ghi chú của bản cũ, ACK trên GPIO0; link v2 dùng GPIO2, cùng thứ tự INPUT_PULLUP trước khi cấp nguồn.) Đường LEVEL và ACK: không có R. Thứ tự GPIO0 (đã kiểm trong src/ch32v003/main.c): CH32 chuyển chân ACK sang INPUT_PULLUP **trước** khi cấp nguồn ESP (dòng 101–102), nên GPIO0 ở mức HIGH lúc ESP khởi động và ESP chạy bình thường. CH32 bỏ qua ESP_BOOT_IGNORE_MS đầu (GPIO0 tự nháy LOW lúc boot), rồi nhận ACK khi chân LOW liên tục đủ ESP_ACK_STABLE_MS (tối đa 10 s). Chỉ **sau khi đã ngắt nguồn ESP** (dòng 133) chân mới chuyển OUTPUT LOW (dòng 135–136) để không thả nổi, tiết kiệm điện. Không có lúc nào GPIO0 bị kéo LOW khi ESP đang khởi động.

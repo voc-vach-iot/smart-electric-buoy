@@ -4,7 +4,6 @@
 #ifndef SENDER_TX_POWER_DBM
 #define SENDER_TX_POWER_DBM 20.5
 #endif
-#include <SoftwareSerial.h>
 #include <EEPROM.h>
 #include <user_interface.h>
 #include <ESP8266HTTPClient.h>
@@ -179,8 +178,9 @@ static bool scanAndDiscover()
     return false;
 }
 
-// Serial mềm chỉ TX trên GPIO0 -> PA2 của CH32. Idle HIGH nên không làm ESP vào chế độ nạp lúc boot
-static SoftwareSerial linkTx(-1, PIN_MCU_ACK);
+// UART1 phần cứng, chỉ TX, trên GPIO2 -> PA2 của CH32 (PIN_MCU_ACK). Idle HIGH (GPIO2 phải HIGH lúc boot).
+// Chỉ mở trong setup() nên chân chỉ thành U1TXD sau khi boot xong (trước đó core để INPUT, xem link_protocol.h)
+#define linkTx Serial1
 
 // waitFrameFromCh32() trả giá trị này khi CH32 đang ở updater (READY, payload ở bootReady) thay vì khung trạng thái
 #define FRAME_UPDATER_READY 0xFF
@@ -491,7 +491,8 @@ static void bootSend(const uint8_t cmd, const uint8_t* payload, const uint8_t le
 {
     uint8_t f[CH32_BOOT_FRAME_OVERHEAD + CH32_BOOT_LEN_PAGE];
     const uint32_t n = ch32_boot_frame(f, CH32_BOOT_SOF_REQ, cmd, payload, len);
-    linkTx.write(f, n); // Gửi liền một lượt: updater chỉ chịu hở <= 5 ms giữa 2 byte
+    linkTx.write(f, n); // Gửi liền một lượt: updater chỉ chịu hở <= 5 ms giữa 2 byte (FIFO UART1 giữ nhịp, không bị WiFi chen)
+    linkTx.flush();     // Chờ ra hết rồi mới tính giờ chờ trả lời (như serial mềm cũ)
 }
 
 // Chờ một khung từ updater tối đa timeoutMs. Trả mã khung (0 nếu hết giờ), payload chép vào pl (6 B)
@@ -614,6 +615,10 @@ static void bootKeepAlive()
     {
         holdPower();
         while (Serial.available()) Serial.read();
+        // Gửi 2 lần: app CH32 mới chỉ vào updater khi nhận 0xA4 hai lần liền (lọc rác log boot ROM trên GPIO2).
+        // App cũ vào updater ngay byte đầu, byte sau updater bỏ qua (không phải SOF 0x5A)
+        linkTx.write(LINK_ESP_CH32_UPDATE);
+        delay(3);
         linkTx.write(LINK_ESP_CH32_UPDATE);
         uint8_t pl[CH32_BOOT_LEN_READY];
         entered = bootRecv(pl, CH32_ENTER_WAIT_MS) == CH32_BOOT_RSP_READY;
@@ -880,9 +885,10 @@ static void syncSecretKey()
 
 void setup()
 {
-    // Serial phần cứng nhận khung từ CH32 (RX = GPIO3). Debug in chung cổng này (TX = GPIO1)
+    // UART0 nhận khung từ CH32 (RX = GPIO3); TX = GPIO1 chỉ để debug (DBG_*), cùng baud
     Serial.begin(LINK_BAUD_CH32_TO_ESP, SERIAL_8N1, SERIAL_FULL);
-    linkTx.begin(LINK_BAUD_ESP_TO_CH32);
+    // UART1 chỉ TX (GPIO2) gửi mã/khung updater sang CH32. Mở ở đây: ROM đã in log boot ra GPIO2 xong từ lâu
+    linkTx.begin(LINK_BAUD_ESP_TO_CH32, SERIAL_8N1, SERIAL_TX_ONLY);
     syncSecretKey();
 
     // Giảm công suất RF để tiết kiệm pin

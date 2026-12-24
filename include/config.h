@@ -93,8 +93,9 @@ static_assert(sizeof(ota_message) == 108, "ota_message đổi kích thước: se
 
 // Định nghĩa chân cắm cho Sender
 #ifdef SENDER_MODE
-#define PIN_MCU_ACK 0 // GPIO0: serial mềm TX -> PA2 của CH32 (LINK_BAUD_ESP_TO_CH32)
-// RX (GPIO3) nhận khung UART từ CH32 qua Serial phần cứng (LINK_BAUD_CH32_TO_ESP)
+#define PIN_MCU_ACK 2 // GPIO2: UART1 TX (Serial1, chỉ TX) -> PA2 của CH32 (LINK_BAUD_ESP_TO_CH32). Core cố định UART1 TX ở GPIO2
+// RX (GPIO3) nhận khung UART từ CH32 qua Serial (UART0, LINK_BAUD_CH32_TO_ESP); TX (GPIO1) chỉ để debug, cùng baud.
+// GPIO0 không dùng (core để INPUT, trở kéo lên trên module giữ HIGH lúc boot)
 #define LINK_WAIT_FRAME_MS 1500 // Chờ khung đầu từ CH32 tối đa chừng này (CH32 lặp mỗi ~5 ms từ ~200 ms sau cấp nguồn)
 #define VCC_SS8550_OFFSET 0 // Đo trước khi bật WiFi nên không cần bù (cũ: 175 khi đo lúc RF chạy)
 

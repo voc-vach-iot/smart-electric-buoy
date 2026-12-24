@@ -2,9 +2,14 @@
  * @file link_protocol.h
  * @brief Giao thức UART 1 byte giữa CH32V003 (C) và ESP-01 sender (C++). Header dùng chung, chỉ có #define + inline.
  *
- * Dây (không đổi so với bản ghim mức + ACK):
+ * Dây (link v2: ESP->CH32 chuyển từ GPIO0 sang GPIO2):
  *   CH32 pin1 (PD6, USART1 TX remap-2) -> ESP RX (GPIO3), 115200 8N1, phần cứng.
- *   ESP GPIO0 (serial mềm, chỉ TX)     -> CH32 pin3 (PA2), 19200 8N1, CH32 nhận bit-bang.
+ *   ESP GPIO2 (UART1 TX phần cứng, Serial1) -> CH32 pin3 (PA2), 19200 8N1, CH32 nhận bit-bang (app và updater).
+ *   ESP TX (GPIO1) chỉ để debug; GPIO0 không dùng.
+ * GPIO2 là chân strapping, phải HIGH lúc ESP boot: CH32 để PA2 INPUT_PULLUP trước khi cấp nguồn ESP, LOW khi ESP tắt.
+ * ROM ESP8266 in log boot (74880 baud) ra cả GPIO2 trong vài chục ms đầu; sau đó core để GPIO2 INPUT tới khi
+ * sender gọi Serial1.begin. CH32 bỏ qua PA2 trong ESP_BOOT_IGNORE_MS. Log crash (postmortem) cũng ra UART1 nhưng là
+ * ASCII (< 0x80). ESP reset giữa phiên thì log ROM có thể đọc thành byte bất kỳ: 0xA4 phải nhận 2 lần liền mới vào updater.
  *
  * Trình tự (CH32 lặp khung vì ESP cần ~100-300 ms boot rồi mới mở Serial; lặp thì không cần đồng bộ giờ):
  *   CH32 cấp nguồn ESP, đợi ESP_BOOT_IGNORE_MS rồi cứ ~5 ms gửi 1 khung [phao][0x04][log...][xor]
@@ -19,7 +24,7 @@
  * Cập nhật CH32 (bước 7b, docs/ch32-updater.md). Byte cuối của log là phiên bản app CH32 (FW_VERSION_CH32, đọc từ
  * đầu ảnh app), receiver so với "ch32" trong version.json:
  *   Receiver ra lệnh (ota_message.ota = 2) -> ESP giữ nguồn bằng 0xA3, tải ch32.bin vào flash ESP, kiểm xong mới tắt Wi-Fi
- *   ESP gửi 0xA4 -> app kiểm magic "BOOT" của updater, tắt ngắt, nhảy CH32_BOOT_UPDATE_ENTRY (ESP vẫn được cấp nguồn)
+ *   ESP gửi 0xA4 hai lần liền -> app kiểm magic "BOOT" của updater, tắt ngắt, nhảy CH32_BOOT_UPDATE_ENTRY (ESP vẫn được cấp nguồn)
  *   Từ đây là giao thức khung của updater (ch32_boot_protocol.h: PING/START/PAGE/END). Xong updater tự tắt ESP, reset
  *   App cũ (chưa có updater) không biết 0xA4: bỏ qua, ESP không thấy READY thì trả 0xA2 như lỗi gửi
  * Chế độ cứu: ESP khởi động mà nhận READY (SOF 0xA5) thay cho khung trên -> nạp ảnh đã lưu hoặc xin receiver lệnh tải.
@@ -28,7 +33,7 @@
 #define LINK_PROTOCOL_H
 
 #define LINK_BAUD_CH32_TO_ESP 115200UL // Chuẩn xác (sai số 0.08% với USART 48 MHz), ESP đọc bằng UART phần cứng
-#define LINK_BAUD_ESP_TO_CH32 19200UL  // Serial mềm hai đầu: đủ chậm để bit-bang ổn khi có ngắt WiFi, đủ nhanh (~0.5 ms/byte)
+#define LINK_BAUD_ESP_TO_CH32 19200UL  // CH32 nhận bit-bang (updater cố định tốc độ này): đủ chậm để bit-bang ổn, đủ nhanh (~0.5 ms/byte)
 
 // CH32 -> ESP
 #define LINK_CH_FLOAT_EMPTY 0x01 // Phao cạn -> bật bơm

@@ -29,6 +29,13 @@ Mạch nhận (module relay ESP-01S + ESP-01 + contactor):
 
 ![Mạch nhận](docs/fritzing/receiver.png)
 
+Dây link CH32 ↔ ESP-01S sender (link v2, `include/link_protocol.h`):
+- CH32 pin1 (PD6) → ESP RX (GPIO3): UART 115200.
+- ESP GPIO2 → CH32 pin3 (PA2): UART1 TX của ESP (`Serial1`), 19200. **Đổi dây so với bản cũ: trước nối GPIO0, nay nối GPIO2.**
+- ESP TX (GPIO1): chỉ để xem log debug. GPIO0 để trống.
+
+Ảnh sơ đồ mạch gửi ở trên và file Fritzing **chưa cập nhật** việc đổi GPIO0 sang GPIO2.
+
 Bảng nối chi tiết, bảng chân MCU, cách nối bơm vào contactor: **[docs/WIRING.md](docs/WIRING.md)**. File Fritzing nguồn: `docs/fritzing/sender.fzz`, `docs/fritzing/receiver.fzz`.
 
 Phao điện mỗi hãng nối khác nhau. Đo thông mạch trước khi nối, xem ghi chú trong WIRING.md mục 3.
@@ -56,9 +63,9 @@ pio run -e esp01s_receiver_ota -t upload      # nạp qua Wi-Fi
 
 Mạch gửi:
 1. Phao đổi trạng thái, chân PC1 (FULL) hoặc PC4 (EMPTY) lên cao, CH32 thức.
-2. CH32 chờ trạng thái ổn định, ghim mức lên chân RX của ESP-01S (HIGH = đầy, LOW = cạn).
-3. CH32 cấp nguồn cho ESP-01S. ESP đọc mức, đo pin, gửi ESP-NOW cho mạch nhận.
-4. Nhận được ACK từ mạch nhận, ESP kéo chân GPIO0 xuống LOW. CH32 thấy thì ngắt nguồn ESP và ngủ lại (quá 10 giây không ACK thì cưỡng bức ngắt).
+2. CH32 chờ trạng thái ổn định rồi cấp nguồn cho ESP-01S, lặp gửi khung UART (trạng thái phao + bộ đếm logs) vào RX của ESP.
+3. ESP nhận khung, trả 0xA0 qua GPIO2, đo pin, gửi ESP-NOW cho mạch nhận.
+4. Nhận được ACK từ mạch nhận, ESP trả 0xA1 (lỗi thì 0xA2). CH32 ngắt nguồn ESP và ngủ lại (quá 10 giây không trả lời thì cưỡng bức ngắt).
 
 Mạch nhận: nhận gói, kiểm mã khóa, trả ACK, đóng relay khi bồn cạn, mở khi bồn đầy, rồi cập nhật Blynk. Bơm tay (nút, widget, V0) luôn chạy theo hẹn giờ; phao báo cạn thì hủy hẹn giờ và chuyển sang bơm tự động.
 
