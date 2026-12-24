@@ -10,6 +10,8 @@
 #include <ESP8266HTTPClient.h>
 #include <ESP8266httpUpdate.h>
 #include <WiFiClientSecureBearSSL.h>
+#include <ESP8266WebServer.h>
+#include <DNSServer.h>
 
 #ifdef RELEASE_BUILD
 uint32_t g_secretKey = 0; // Nạp từ EEPROM (bản build local đã ghi sẵn), xem loadSecretKey()
@@ -179,8 +181,8 @@ static bool scanAndDiscover()
 static SoftwareSerial linkTx(-1, PIN_MCU_ACK);
 
 // Nhận khung từ CH32 bằng cửa sổ trượt: CH32 lặp khung liên tục nên ESP có thể bắt đầu đọc giữa chừng.
-// Khung hợp lệ khi byte đầu là 0x01/0x02, byte 2 là 0x04 và xor khớp
-static bool waitFrameFromCh32(BuoyStatus& status)
+// Khung hợp lệ khi byte đầu là 0x01/0x02/0x03, byte 2 là 0x04 và xor khớp. Trả byte trạng thái, 0 nếu hết giờ
+static uint8_t waitFrameFromCh32()
 {
     uint8_t win[LINK_FRAME_LEN] = {0};
     const unsigned long start = millis();
@@ -190,24 +192,23 @@ static bool waitFrameFromCh32(BuoyStatus& status)
         {
             memmove(win, win + 1, LINK_FRAME_LEN - 1);
             win[LINK_FRAME_LEN - 1] = Serial.read();
-            if ((win[0] != LINK_CH_FLOAT_EMPTY && win[0] != LINK_CH_FLOAT_FULL) ||
+            if ((win[0] != LINK_CH_FLOAT_EMPTY && win[0] != LINK_CH_FLOAT_FULL && win[0] != LINK_CH_MODE_LOGS) ||
                 win[1] != LINK_CH_LOGS ||
                 win[LINK_FRAME_LEN - 1] != link_xor(win, LINK_FRAME_LEN - 1))
                 continue;
 
-            status = win[0] == LINK_CH_FLOAT_EMPTY ? PUMP_ON : PUMP_OFF;
             myData.log_valid = 1;
             myData.log_wake = win[2] | (win[3] << 8);
             myData.log_noack = win[4] | (win[5] << 8);
             myData.log_fail = win[6] | (win[7] << 8);
             myData.log_float = win[8] | (win[9] << 8);
             myData.log_last = win[10];
-            return true;
+            return win[0];
         }
         yield();
         EspClass::wdtFeed();
     }
-    return false;
+    return 0;
 }
 
 // Gửi mã tới CH32 rồi lặp lại (CH32 có thể đang bận gửi khung nên lỡ byte) cho tới khi CH32 cắt nguồn
@@ -298,6 +299,123 @@ static void holdPower()
     finishAndShutdown(ret == HTTP_UPDATE_OK ? LINK_ESP_DONE : LINK_ESP_SEND_FAIL);
 }
 
+// ---------- Chế độ logs: softAP Phao-Logs-XXXX, trang chỉ đọc ----------
+static ESP8266WebServer* logsServer = nullptr;
+static unsigned long logsStart = 0;
+static bool logsExit = false;
+
+static unsigned long logsRemainS()
+{
+    const unsigned long used = millis() - logsStart;
+    return used >= LOGS_AP_DURATION_MS ? 0 : (LOGS_AP_DURATION_MS - used) / 1000;
+}
+
+static const char* wakeReasonText(const uint8_t r)
+{
+    switch (r)
+    {
+    case LINK_CH_FLOAT_EMPTY: return "Phao cạn (bật bơm)";
+    case LINK_CH_FLOAT_FULL: return "Phao đầy (tắt bơm)";
+    case LINK_CH_MODE_LOGS: return "Chế độ logs";
+    default: return "Chưa có";
+    }
+}
+
+static void handleLogsJson()
+{
+    char buf[200];
+    snprintf(buf, sizeof(buf),
+             "{\"wake\":%u,\"noack\":%u,\"fail\":%u,\"float_err\":%u,\"last_wake\":%u,"
+             "\"vcc_mv\":%u,\"fw\":%u,\"remain_s\":%lu}",
+             myData.log_wake, myData.log_noack, myData.log_fail, myData.log_float, myData.log_last,
+             myData.vcc_mv, FW_VERSION_SENDER, logsRemainS());
+    logsServer->send(200, "application/json", buf);
+}
+
+static void handleLogsRoot()
+{
+    char buf[1200];
+    snprintf(buf, sizeof(buf),
+             "<!DOCTYPE html><html lang=\"vi\"><head><meta charset=\"utf-8\">"
+             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+             "<meta http-equiv=\"refresh\" content=\"15\"><title>Phao - Logs</title>"
+             "<style>body{font-family:sans-serif;max-width:420px;margin:16px auto;padding:0 12px}"
+             "td{padding:4px 8px;border-bottom:1px solid #ddd}td:last-child{text-align:right;font-weight:bold}"
+             "button{margin-top:16px;padding:10px 24px;font-size:16px}</style></head><body>"
+             "<h2>Phao điện - Logs</h2><table>"
+             "<tr><td>Số lần thức</td><td>%u</td></tr>"
+             "<tr><td>ESP không trả lời</td><td>%u</td></tr>"
+             "<tr><td>Gửi ESP-NOW lỗi</td><td>%u</td></tr>"
+             "<tr><td>Lỗi phao (cả 2 cùng đóng)</td><td>%u</td></tr>"
+             "<tr><td>Lý do thức gần nhất</td><td>%s</td></tr>"
+             "<tr><td>VCC</td><td>%u mV</td></tr>"
+             "<tr><td>Phiên bản sender</td><td>%u</td></tr>"
+             "<tr><td>Thời gian còn lại</td><td>%lu s</td></tr></table>"
+             "<form action=\"/exit\"><button>Thoát</button></form>"
+             "<p><a href=\"/json\">JSON</a></p></body></html>",
+             myData.log_wake, myData.log_noack, myData.log_fail, myData.log_float, wakeReasonText(myData.log_last),
+             myData.vcc_mv, FW_VERSION_SENDER, logsRemainS());
+    logsServer->send(200, "text/html; charset=utf-8", buf);
+}
+
+static void handleLogsExit()
+{
+    logsServer->send(200, "text/html; charset=utf-8",
+                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>"
+                     "<h3>Đã thoát chế độ logs. Phao tắt Wi-Fi.</h3></body></html>");
+    logsExit = true;
+}
+
+// CH32 gửi 0x03: không gửi ESP-NOW, không đổi bơm. Phát softAP mở LOGS_AP_DURATION_MS (giữ nguồn bằng 0xA3),
+// hết giờ hoặc bấm Thoát thì báo 0xA1 để CH32 cắt nguồn
+[[noreturn]] static void runLogsApThenShutdown()
+{
+    holdPower();
+    esp_now_deinit();
+
+    uint8_t mac[6];
+    WiFi.macAddress(mac);
+    char ssid[20];
+    snprintf(ssid, sizeof(ssid), "Phao-Logs-%02X%02X", mac[4], mac[5]);
+
+    WiFi.mode(WIFI_AP);
+    WiFi.softAP(ssid);
+    DBG_PRINTF("Dbg: Logs AP %s, IP %s\n", ssid, WiFi.softAPIP().toString().c_str());
+
+    DNSServer dns; // Captive: mọi tên miền trỏ về 192.168.4.1 để điện thoại tự mở trang
+    dns.start(53, "*", WiFi.softAPIP());
+
+    ESP8266WebServer server(80);
+    logsServer = &server;
+    server.on("/", handleLogsRoot);
+    server.on("/json", handleLogsJson);
+    server.on("/exit", handleLogsExit);
+    server.onNotFound(handleLogsRoot);
+    server.begin();
+
+    logsStart = millis();
+    while (!logsExit && millis() - logsStart < LOGS_AP_DURATION_MS)
+    {
+        dns.processNextRequest();
+        server.handleClient();
+        holdPower();
+        delay(2);
+    }
+
+    // Cho trang "Đã thoát" kịp gửi hết rồi mới tắt AP
+    const unsigned long t = millis();
+    while (millis() - t < 300)
+    {
+        server.handleClient();
+        delay(2);
+    }
+    server.stop();
+    dns.stop();
+    WiFi.softAPdisconnect(true);
+    DBG_PRINTLN("Dbg: Logs AP closed");
+    finishAndShutdown(LINK_ESP_DONE);
+}
+
 // Gói trạng thái đã được ACK: có lệnh OTA thì cập nhật, không thì báo xong
 [[noreturn]] static void onStatusAcked()
 {
@@ -368,14 +486,15 @@ void setup()
     myData.msg_type = DATA_SEND;
 
     // Chờ khung phao + bộ đếm từ CH32
-    BuoyStatus st = PUMP_OFF;
-    if (!waitFrameFromCh32(st))
+    const uint8_t frameState = waitFrameFromCh32();
+    if (frameState == 0)
     {
         DBG_PRINTLN("Dbg: No frame from CH32.");
         finishAndShutdown(LINK_ESP_SEND_FAIL);
     }
-    myData.status = st;
     ackGotFrame();
+    if (frameState == LINK_CH_MODE_LOGS) runLogsApThenShutdown();
+    myData.status = frameState == LINK_CH_FLOAT_EMPTY ? PUMP_ON : PUMP_OFF;
     DBG_PRINTF("Dbg: Status to send: %s\n", myData.status == PUMP_ON ? "ON" : "OFF");
 
     // ---------- 1. QUICK SEND ----------

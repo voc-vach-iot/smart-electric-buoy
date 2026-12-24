@@ -36,5 +36,8 @@
 #define FLOAT_STABLE_MS         50  // Trạng thái phao phải giữ nguyên liên tục chừng này ms mới chốt (lọc dội tiếp điểm)
 #define FLOAT_SETTLE_TIMEOUT_MS 500 // Quá thời gian này mà phao chưa ổn định thì coi là nhiễu
 #define FLOAT_MAX_SENDS         3   // Số lần gửi tối đa mỗi lần thức (phao đổi trạng thái trong lúc đang gửi)
+#define LOGS_HOLD_MIN_MS        2000   // Đóng cả 2 phao (nối tắt) ít nhất chừng này rồi thả -> chế độ logs; ngắn hơn coi như dội
+#define FLOAT_ERR_HOLD_MS       10000  // Đóng cả 2 phao tới chừng này -> lỗi phao (floatErr), không bật ESP
+#define FLOAT_ERR_RECHECK_MS    60000  // Đang lỗi phao: ngủ có hẹn giờ, thức kiểm lại xem phao đã về trạng thái hợp lệ chưa
 
 #endif

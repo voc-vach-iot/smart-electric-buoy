@@ -369,7 +369,7 @@ static void handleEspNowData()
                 char logStr[64];
                 snprintf(logStr, sizeof(logStr), "wake=%u,noack=%u,fail=%u,float=%u,last=%s",
                          pendingMsg.log_wake, pendingMsg.log_noack, pendingMsg.log_fail, pendingMsg.log_float,
-                         pendingMsg.log_last == LINK_CH_FLOAT_EMPTY ? "can" : pendingMsg.log_last == LINK_CH_FLOAT_FULL ? "day" : "?");
+                         pendingMsg.log_last == LINK_CH_FLOAT_EMPTY ? "can" : pendingMsg.log_last == LINK_CH_FLOAT_FULL ? "day" : pendingMsg.log_last == LINK_CH_MODE_LOGS ? "logs" : "?");
                 Blynk.virtualWrite(V9, logStr);
             }
 

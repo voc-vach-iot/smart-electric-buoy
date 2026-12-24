@@ -12,8 +12,8 @@ typedef struct
     uint16_t wake;     // Số lần thức
     uint16_t noAck;    // ESP không trả lời trong thời gian chờ
     uint16_t sendFail; // ESP báo lỗi gửi (0xA2)
-    uint16_t floatErr; // Cả 2 phao cùng đóng
-    uint8_t lastWake;  // Lý do thức gần nhất: LINK_CH_FLOAT_EMPTY/FULL, 0 = chưa có
+    uint16_t floatErr; // Cả 2 phao cùng đóng >= FLOAT_ERR_HOLD_MS
+    uint8_t lastWake;  // Lý do thức gần nhất: LINK_CH_FLOAT_EMPTY/FULL/LINK_CH_MODE_LOGS, 0 = chưa có
 } LogCounters_t;
 
 static LogCounters_t logs;
@@ -30,6 +30,14 @@ static const POWER_WakeupConfiguration_t wakeupConfig = {
     .pins = wakeupPins,
     .pinCount = 2,
     .timeoutMs = 0 // Bằng 0: Chỉ thức khi phao kích hoạt, không dùng hẹn giờ
+};
+
+// Đang lỗi phao (cả 2 cùng HIGH lúc ngủ): không chân nào có kéo xuống nên khi phao hở ra sẽ không có cạnh lên
+// đánh thức. Ngủ kèm hẹn giờ để thức kiểm lại định kỳ.
+static const POWER_WakeupConfiguration_t wakeupConfigFloatErr = {
+    .pins = wakeupPins,
+    .pinCount = 2,
+    .timeoutMs = FLOAT_ERR_RECHECK_MS
 };
 
 // ------------------------------------------------------------------------
@@ -151,11 +159,15 @@ typedef enum
     FLOAT_STATE_NONE = 0, // Chưa ổn định hoặc cả 2 phao đều không đóng
     FLOAT_STATE_EMPTY,    // Phao cạn đóng -> BẬT BƠM
     FLOAT_STATE_FULL,     // Phao đầy đóng -> TẮT BƠM
-    FLOAT_STATE_BOTH      // Cả 2 phao cùng đóng: lỗi phao (không phải cạn), coi như NONE
+    FLOAT_STATE_BOTH,     // Cả 2 phao cùng đóng (chỉ là trạng thái thô, xem measureBothHold)
+    FLOAT_STATE_LOGS      // Nối tắt 2 chân phao LOGS_HOLD_MIN_MS..FLOAT_ERR_HOLD_MS rồi thả: chế độ logs
 } FloatState_t;
 
 // Trạng thái đã gửi gần nhất (RAM được giữ trong Standby), NONE = chưa gửi lần nào
 static FloatState_t lastSentState = FLOAT_STATE_NONE;
+
+// 1 = đã báo lỗi phao và cả 2 phao vẫn đóng: thức theo hẹn giờ chỉ kiểm lại, không đếm lại
+static uint8_t floatErrLatched = 0;
 
 static FloatState_t readFloatRaw()
 {
@@ -164,6 +176,33 @@ static FloatState_t readFloatRaw()
     if (e && f) return FLOAT_STATE_BOTH;
     if (e) return FLOAT_STATE_EMPTY;
     if (f) return FLOAT_STATE_FULL;
+    return FLOAT_STATE_NONE;
+}
+
+// Cả 2 phao đã đóng liên tục held_ms. Đo tiếp tới khi thả (hở liên tục FLOAT_STABLE_MS, chớp hở ngắn hơn coi như dội):
+// thả trước LOGS_HOLD_MIN_MS -> NONE (dội); thả trong [LOGS_HOLD_MIN_MS, FLOAT_ERR_HOLD_MS) -> LOGS;
+// đóng tới FLOAT_ERR_HOLD_MS -> lỗi phao, trả NONE (không bật ESP). Mốc thời gian là lần cuối còn thấy đóng cả hai.
+static FloatState_t measureBothHold(const uint16_t held_ms)
+{
+    uint16_t t = held_ms;        // Thời gian đã trôi tính từ lúc bắt đầu đóng cả hai
+    uint16_t lastBoth = held_ms; // Lần cuối còn thấy đóng cả hai
+    while (lastBoth < FLOAT_ERR_HOLD_MS)
+    {
+        delayMs(1);
+        t++;
+        if (readFloatRaw() == FLOAT_STATE_BOTH)
+        {
+            lastBoth = t;
+        }
+        else if ((uint16_t)(t - lastBoth) >= FLOAT_STABLE_MS)
+        {
+            printf("-> [LOG]: Noi tat 2 phao %d ms\r\n", (int)lastBoth);
+            return lastBoth >= LOGS_HOLD_MIN_MS ? FLOAT_STATE_LOGS : FLOAT_STATE_NONE;
+        }
+    }
+    logs.floatErr++;
+    floatErrLatched = 1;
+    printf("-> [LOG]: LOI PHAO: ca 2 phao dong >= %d ms\r\n", FLOAT_ERR_HOLD_MS);
     return FLOAT_STATE_NONE;
 }
 
@@ -184,22 +223,22 @@ static FloatState_t readFloatStable()
         }
         else if (++stable_ms >= FLOAT_STABLE_MS)
         {
-            if (state == FLOAT_STATE_BOTH)
-            {
-                logs.floatErr++; // TODO: chế độ logs (softAP) báo lỗi phao
-                return FLOAT_STATE_NONE;
-            }
+            if (state == FLOAT_STATE_BOTH) return measureBothHold(stable_ms);
             return state;
         }
     }
     return FLOAT_STATE_NONE;
 }
 
-// Cấp nguồn ESP, lặp khung UART tới khi ESP trả lời, chờ 0xA1/0xA2 rồi ngắt nguồn ESP
+// Cấp nguồn ESP, lặp khung UART tới khi ESP trả lời, chờ 0xA1/0xA2 rồi ngắt nguồn ESP.
+// Chế độ logs: ESP phát softAP và gửi 0xA3 định kỳ để giữ nguồn, xong thì trả 0xA1
 static void sendStateToEsp(const FloatState_t state)
 {
-    const uint8_t code = state == FLOAT_STATE_EMPTY ? LINK_CH_FLOAT_EMPTY : LINK_CH_FLOAT_FULL;
-    logs.lastWake = code;
+    const uint8_t code = state == FLOAT_STATE_EMPTY ? LINK_CH_FLOAT_EMPTY
+                       : state == FLOAT_STATE_FULL  ? LINK_CH_FLOAT_FULL
+                                                    : LINK_CH_MODE_LOGS;
+    // Chế độ logs gửi lý do thức của lần trước (để trang logs còn ý nghĩa), ghi 0x03 sau khi xong
+    if (code != LINK_CH_MODE_LOGS) logs.lastWake = code;
     printf("-> [LOG]: Gui trang thai %d qua UART\r\n", code);
 
     // [BƯỚC 1]: ĐÁNH THỨC ESP-01S (cấp nguồn). PD6 đang LOW, PA2 làm input kéo lên (ESP không kéo thì idle HIGH)
@@ -265,6 +304,7 @@ static void sendStateToEsp(const FloatState_t state)
     linkTxIdleLow(); // PD6 về LOW
     pinMode(PIN_ESP_ACK_WAIT, OUTPUT); // Khóa chân PA2 ở OUTPUT LOW để bảo vệ Bootrom (GPIO0 không bị kéo lên khi ESP bật lại)
     digitalWrite(PIN_ESP_ACK_WAIT, LOW);
+    if (code == LINK_CH_MODE_LOGS) logs.lastWake = code;
     printf("-> [LOG]: Da ngat nguon ESP.\r\n");
 }
 
@@ -276,6 +316,14 @@ static void loop()
     printf("-> [LOG]: Chuan bi chim vao Sleep...\r\n");
     delayMs(5);
 
+    // Đang lỗi phao thì ngủ kèm hẹn giờ (xem wakeupConfigFloatErr); chỉ cấu hình lại khi đổi
+    static uint8_t timerWakeup = 0;
+    if (timerWakeup != floatErrLatched)
+    {
+        timerWakeup = floatErrLatched;
+        powerConfigureWakeup(timerWakeup ? &wakeupConfigFloatErr : &wakeupConfig);
+    }
+
     // Trở kéo xuống nội (~45k) chỉ cần cho chân phao đang LOW (thả nổi khi phao hở, chờ cạnh lên).
     // Chân đang HIGH đã bị phao nối cứng lên 3.3V: để kéo xuống thì ~73µA chảy qua trở nội suốt lúc ngủ.
     pinMode(PIN_PUMP_FULL, digitalRead(PIN_PUMP_FULL) == HIGH ? INPUT : INPUT_PULLDOWN);
@@ -283,6 +331,18 @@ static void loop()
 
     // Standby (~8-10uA), thức dậy chạy tiếp dòng dưới (RAM được giữ nguyên)
     powerStandby();
+
+    // Chân ngủ ở INPUT (đang HIGH) có thể đã hở và thả nổi: bật kéo xuống cả 2 để đọc đúng lúc thức
+    pinMode(PIN_PUMP_FULL, INPUT_PULLDOWN);
+    pinMode(PIN_PUMP_EMPTY, INPUT_PULLDOWN);
+    delayMs(1);
+
+    if (floatErrLatched)
+    {
+        // Thức do hẹn giờ kiểm lại: vẫn đóng cả hai thì ngủ tiếp, không đếm lần thức
+        if (readFloatRaw() == FLOAT_STATE_BOTH) return;
+        floatErrLatched = 0;
+    }
 
     printf("\r\n===============================================\r\n");
     logs.wake++;
@@ -298,6 +358,12 @@ static void loop()
         {
             printf("-> [LOG]: CANH BAO -> Nhieu hoac phao chua on dinh, bo qua.\r\n");
             break;
+        }
+        if (state == FLOAT_STATE_LOGS)
+        {
+            // Chế độ logs: không đổi bơm, không tính là trạng thái phao đã gửi; đọc lại phao sau khi xong
+            sendStateToEsp(state);
+            continue;
         }
         if (state == lastSentState) break;
 

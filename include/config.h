@@ -46,11 +46,11 @@ typedef struct struct_message
     uint16_t battery_voltage; // Giá trị pin tính theo mV
     // Bộ đếm logs từ CH32 (sender điền, receiver đẩy lên Blynk V9). Sender và receiver phải build cùng định nghĩa này
     uint8_t log_valid;        // 1 nếu 4 bộ đếm dưới có giá trị
-    uint8_t log_last;         // Lý do thức gần nhất: LINK_CH_FLOAT_EMPTY/FULL
+    uint8_t log_last;         // Lý do thức gần nhất: LINK_CH_FLOAT_EMPTY/FULL/MODE_LOGS
     uint16_t log_wake;        // Số lần thức
     uint16_t log_noack;       // Số lần ESP không trả lời CH32
     uint16_t log_fail;        // Số lần ESP báo lỗi gửi
-    uint16_t log_float;       // Số lần cả 2 phao cùng đóng
+    uint16_t log_float;       // Số lần cả 2 phao cùng đóng >= 10 s (lỗi phao)
     // OTA sender: sender báo phiên bản + VCC chưa bị giới hạn (battery_voltage đã kẹp tối đa BATTERY_MAX)
     uint16_t fw_version;      // FW_VERSION_SENDER
     uint16_t vcc_mv;          // VCC đo thô (mV)
@@ -103,6 +103,7 @@ typedef struct ota_message
 #define EEPROM_KEY_ADDR         16    // Lưu SECRET_KEY (magic 1 byte + 4 byte) cho bản RELEASE_BUILD
 #define SENDER_WIFI_TIMEOUT_MS  20000
 #define SENDER_OTA_HOLD_MS      20000 // Gửi lại 0xA3 mỗi chừng này để CH32 giữ nguồn (mỗi 0xA3 gia hạn lại 120 s)
+#define LOGS_AP_DURATION_MS     180000 // Chế độ logs: giữ softAP Phao-Logs-XXXX chừng này rồi tắt
 #endif
 
 // Định nghĩa chân cắm cho Receiver

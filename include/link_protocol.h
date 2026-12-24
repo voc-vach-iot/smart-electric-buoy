@@ -10,6 +10,11 @@
  *   CH32 cấp nguồn ESP, đợi ESP_BOOT_IGNORE_MS rồi cứ ~5 ms gửi 1 khung [phao][0x04][log...][xor]
  *   ESP nhận được 1 khung hợp lệ -> trả 0xA0 (đã nhận) -> CH32 ngừng lặp
  *   ESP gửi ESP-NOW xong -> trả 0xA1 (hoặc 0xA2 nếu lỗi) -> CH32 cắt nguồn
+ *
+ * Chế độ logs (người dùng nối tắt 2 chân phao LOGS_HOLD_MIN_MS..FLOAT_ERR_HOLD_MS rồi thả):
+ *   CH32 gửi khung [0x03][0x04][log...][xor] (lý do thức trong khung là của lần trước)
+ *   ESP trả 0xA0, không gửi ESP-NOW, phát softAP Phao-Logs-XXXX (trang 192.168.4.1), gửi 0xA3 định kỳ để giữ nguồn
+ *   Hết LOGS_AP_DURATION_MS hoặc bấm Thoát -> ESP tắt AP, trả 0xA1 -> CH32 cắt nguồn, ghi lý do thức = 0x03
  */
 #ifndef LINK_PROTOCOL_H
 #define LINK_PROTOCOL_H
@@ -20,14 +25,14 @@
 // CH32 -> ESP
 #define LINK_CH_FLOAT_EMPTY 0x01 // Phao cạn -> bật bơm
 #define LINK_CH_FLOAT_FULL  0x02 // Phao đầy -> tắt bơm
-#define LINK_CH_MODE_LOGS   0x03 // Chế độ logs (chưa làm softAP)
+#define LINK_CH_MODE_LOGS   0x03 // Chế độ logs: ESP phát softAP xem bộ đếm, không điều khiển bơm
 #define LINK_CH_LOGS        0x04 // Theo sau byte trạng thái: bộ đếm logs
 
 // ESP -> CH32
 #define LINK_ESP_GOT        0xA0 // Đã nhận khung hợp lệ, CH32 ngừng lặp
 #define LINK_ESP_DONE       0xA1 // Xong, cắt nguồn
 #define LINK_ESP_SEND_FAIL  0xA2 // Gửi ESP-NOW lỗi, cắt nguồn, CH32 tăng bộ đếm lỗi
-#define LINK_ESP_OTA_HOLD   0xA3 // Đang OTA, giữ nguồn thêm (CH32 gia hạn timeout)
+#define LINK_ESP_OTA_HOLD   0xA3 // Đang OTA/chế độ logs, giữ nguồn thêm (CH32 gia hạn timeout)
 
 // Khung: [trạng thái][LINK_CH_LOGS][wake lo,hi][noack lo,hi][fail lo,hi][float lo,hi][lý do thức][xor các byte trước]
 #define LINK_LOG_LEN        9

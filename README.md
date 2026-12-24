@@ -145,6 +145,13 @@ Hai điểm trong firmware CH32 để giữ dòng ngủ thấp:
 
 Tự dựng template Blynk: tạo template, thêm datastream theo bảng trên (đúng số chân và kiểu dữ liệu), gắn widget tùy ý, tạo thiết bị rồi lấy Template ID, Template Name, Auth Token. Ở portal WiFiManager của receiver nhập 3 giá trị này cùng Wi-Fi nhà. Đổi template sau này: mở lại portal (xóa Wi-Fi đã lưu hoặc để mất token) và nhập lại.
 
+## Xem logs tại chỗ (không cần Blynk)
+
+1. Nối tắt cả 2 chân phao (FULL và EMPTY cùng đóng) khoảng 2–3 s rồi thả. Ngắn hơn 2 s bị bỏ qua; giữ từ 10 s trở lên bị tính là lỗi phao (không bật Wi-Fi).
+2. Trên điện thoại, kết nối Wi-Fi `Phao-Logs-XXXX` (XXXX = 4 ký tự cuối MAC của sender, không mật khẩu).
+3. Mở `http://192.168.4.1` (thường điện thoại tự mở). Trang hiện bộ đếm wake/noack/fail/lỗi phao, lý do thức gần nhất, VCC, phiên bản sender, thời gian còn lại; `/json` trả cùng dữ liệu dạng JSON.
+4. Wi-Fi tự tắt sau 3 phút, hoặc bấm "Thoát". Chế độ này không bật/tắt bơm và không gửi gì cho receiver.
+
 ## Nâng cấp từ bản cũ
 
 - Receiver và sender nạp trước hay sau đều được.
