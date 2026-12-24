@@ -29,5 +29,5 @@
 ## Đợt 2 (25/12)
 - [ ] 8. Link ESP→CH32 dùng Serial1 phần cứng ở GPIO2 (đổi dây từ GPIO0), TX GPIO1 để debug. Nhánh `feat/link-v2` (worktree `.claude/worktrees/link-v2`).
 - [ ] 9. Lệnh 0xA5: OTA sender xong → CH32 tắt/bật lại ESP → cập nhật CH32 ngay trong cùng lần thức. Cùng nhánh `feat/link-v2`.
-- [ ] 10. Widget Blynk: thẻ thiết bị V9–V12. Nhánh `feat/widget-ota` (worktree `.claude/worktrees/widget-ota`).
+- [x] 10. Widget Blynk: thẻ thiết bị V9–V12 (f9f5d0c, đã gộp main). Chưa thử trong app Blynk: nút V11 có nhả ngay khi receiver đặt về 0 không (nếu không thì nhả sau 60 s).
 - [ ] 11. Thư viện ch32v003_power: bỏ chia 64 bit (chờ Hiếu chốt cách làm).
