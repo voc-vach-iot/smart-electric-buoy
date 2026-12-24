@@ -90,22 +90,65 @@ static void setPump(const bool on, const char reason = 'H')
     digitalWrite(RELAY_PIN, on ? RELAY_ON : RELAY_OFF);
 }
 
-// LED xanh (TX, sáng khi LOW): sáng trong ms mili-giây để báo đã nhận nút
-static uint32_t ledOnAt = 0;
-static uint32_t ledDuration = 0;
-static void flashLed(const uint32_t ms)
+// LED xanh (TX, sáng khi LOW). Báo số phút hẹn giờ bằng số lần nháy: mỗi lần nháy = 10 phút (làm tròn lên)
+// - Vừa nhấn nút cộng giờ: nháy tổng số phút (chờ LED_BLINK_DELAY_MS để nhấn liên tiếp không bị lẫn)
+// - Đang hẹn giờ: cứ LED_REPEAT_MS lại nháy số phút còn lại
+// - Giữ nút tắt bơm: sáng liền LED_STOP_MS
+static uint8_t ledBlinksLeft = 0;    // Số lần nháy còn phải làm
+static bool ledLit = false;
+static uint32_t ledNextMs = 0;       // Mốc millis của bước kế tiếp
+static uint32_t ledIdleSince = 0;    // Lúc kết thúc chuỗi nháy gần nhất
+
+static void setLed(const bool on)
 {
-    ledOnAt = millis();
-    ledDuration = ms;
-    digitalWrite(LED_PIN, LOW);
+    ledLit = on;
+    digitalWrite(LED_PIN, on ? LOW : HIGH);
+}
+
+static uint8_t tensOf(const int minutes)
+{
+    return minutes <= 0 ? 0 : static_cast<uint8_t>((minutes + 9) / 10);
+}
+
+// Bắt đầu chuỗi n lần nháy sau delayMs
+static void blinkCount(const uint8_t n, const uint32_t delayMs)
+{
+    setLed(false);
+    ledBlinksLeft = n;
+    ledNextMs = millis() + delayMs;
+}
+
+// Sáng liền ms mili-giây (báo tắt bơm)
+static void flashLong(const uint32_t ms)
+{
+    ledBlinksLeft = 0;
+    setLed(true);
+    ledNextMs = millis() + ms;
 }
 
 static void handleLed()
 {
-    if (ledDuration && millis() - ledOnAt >= ledDuration)
+    const uint32_t now = millis();
+    if (static_cast<int32_t>(now - ledNextMs) < 0) return;
+
+    if (ledLit)
     {
-        ledDuration = 0;
-        digitalWrite(LED_PIN, HIGH);
+        setLed(false);
+        ledNextMs = now + LED_BLINK_OFF_MS;
+        if (ledBlinksLeft == 0) ledIdleSince = now;
+        return;
+    }
+    if (ledBlinksLeft > 0)
+    {
+        ledBlinksLeft--;
+        setLed(true);
+        ledNextMs = now + LED_BLINK_ON_MS;
+        return;
+    }
+    // Rảnh: đang hẹn giờ thì định kỳ nháy số phút còn lại
+    if (pumpOn && pumpMode == MODE_TIMER && now - ledIdleSince >= LED_REPEAT_MS)
+    {
+        blinkCount(tensOf(timerMinutes), 0);
     }
 }
 
@@ -284,7 +327,7 @@ static void handleButton()
             const int base = (pumpOn && pumpMode == MODE_TIMER) ? timerMinutes : 0;
             const int total = min(base + BUTTON_ADD_MINUTES, maxTimer);
             startTimer(total, 'N');
-            flashLed(LED_ADD_MS);
+            blinkCount(tensOf(total), LED_BLINK_DELAY_MS);
             if (WiFi.status() == WL_CONNECTED)
             {
                 pushPumpState();
@@ -298,7 +341,7 @@ static void handleButton()
     {
         holdHandled = true;
         stopPump();
-        flashLed(LED_STOP_MS);
+        flashLong(LED_STOP_MS);
         if (WiFi.status() == WL_CONNECTED)
         {
             pushPumpState();
@@ -332,7 +375,7 @@ static void startNetworkServices()
     servicesStarted = true;
 
     WiFi.setSleepMode(WIFI_NONE_SLEEP);
-    WiFi.setOutputPower(17.5);
+    WiFi.setOutputPower(20.5);
 
     Blynk.config(BLYNK_AUTH_TOKEN);
     setSyncInterval(10 * 60);
@@ -529,7 +572,7 @@ void setup()
         WiFi.setSleepMode(WIFI_NONE_SLEEP);
 
         // 3. GIẢM NHIỆT: Hạ công suất phát Wi-Fi xuống 17.5 dBm vừa đủ mát
-        WiFi.setOutputPower(17.5);
+        WiFi.setOutputPower(20.5);
 
         Blynk.config(BLYNK_AUTH_TOKEN);
         setSyncInterval(10 * 60);
