@@ -1,0 +1,74 @@
+# Khi đẩy tag v* (vd v1.0.0): build firmware, tạo version.json, đăng release assets
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('platformio.ini', 'base_config.ini') }}
+      - run: pip install platformio
+      # Bản release công khai: KHÔNG chứa bí mật. Wi-Fi, token Blynk, mã chung do người dùng nhập ở portal WiFiManager (lưu flash)
+      - name: Tạo secrets.ini rỗng (chỉ để PlatformIO đọc được cấu hình)
+        run: cp secrets.example.ini secrets.ini
+      - name: Build
+        env:
+          PLATFORMIO_BUILD_FLAGS: -D RELEASE_BUILD
+        # ch32v003_updater phải build trước app để có ch32_full.bin (ch32v003_extra_scripts.py)
+        run: pio run -e esp01s_receiver_uart -e esp01s_sender_uart -e ch32v003_updater -e ch32v003_power_manager
+      - name: Kiểm tra .bin không chứa giá trị mẫu của secrets
+        run: |
+          # Lấy mọi chuỗi trong dấu nháy kép của secrets.example.h; bất kỳ chuỗi nào lọt vào .bin là lỗi
+          bad=0
+          for v in $(grep -o '"[^"]*"' include/secrets.example.h | tr -d '"' | sort -u); do
+            for f in receiver sender; do
+              if strings .pio/build/esp01s_${f}_uart/firmware.bin | grep -qF -- "$v"; then
+                echo "LỖI: $f.bin chứa chuỗi '$v'"; bad=1
+              fi
+            done
+          done
+          # Không được còn gợi ý secrets.h thật
+          for f in receiver sender; do
+            if strings .pio/build/esp01s_${f}_uart/firmware.bin | grep -qE 'BLYNK_AUTH_TOKEN|OTA_PASSWORD|WIFI_PASS'; then
+              echo "LỖI: $f.bin chứa tên khóa secrets"; bad=1
+            fi
+          done
+          exit $bad
+      - name: Gom file release
+        run: |
+          mkdir out
+          ver() { grep -E "^#define FW_VERSION_$1\b" include/fw_version.h | awk '{print $3}'; }
+          cp .pio/build/esp01s_receiver_uart/firmware.bin out/receiver.bin
+          cp .pio/build/esp01s_sender_uart/firmware.bin out/sender.bin
+          # Bản nén cho OTA ESP (receiver/sender tải .gz, core ESP8266 tự giải nén khi khởi động). Giữ .bin cho người nạp tay.
+          # ch32.bin KHÔNG nén: sender nạp thẳng ảnh thô vào CH32. -n: không ghi tên/giờ để file ổn định
+          gzip -9 -n -c out/receiver.bin > out/receiver.bin.gz
+          gzip -9 -n -c out/sender.bin > out/sender.bin.gz
+          # ch32.bin: ảnh app (link ở 0x0800) cho OTA qua sender -> updater
+          cp .pio/build/ch32v003_power_manager/firmware.bin out/ch32.bin
+          # ch32_full.bin: updater + app (16 KB) cho người nạp SWIO lần đầu: minichlink -w ch32_full.bin flash -b
+          python tools/ch32_combine.py .pio/build/ch32v003_updater/firmware.bin out/ch32.bin out/ch32_full.bin
+          echo "{\"receiver\":$(ver RECEIVER),\"sender\":$(ver SENDER),\"ch32\":$(ver CH32)}" > out/version.json
+          cat out/version.json
+          ls -l out
+      - name: Đăng release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/receiver.bin
+            out/receiver.bin.gz
+            out/sender.bin
+            out/sender.bin.gz
+            out/ch32.bin
+            out/ch32_full.bin
+            out/version.json

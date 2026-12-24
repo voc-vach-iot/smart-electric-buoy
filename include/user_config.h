@@ -13,13 +13,17 @@
 #include <ch32v003_gpio.h>
 #endif
 
-#define PIN_LEVEL_OUTPUT MCU_PIN1
-#define PUMP_FULL_STAUS HIGH
-#define PUMP_EMPTY_STATUS LOW
+// Pin1 là pad PA1 + PD6 nối chung. TX của USART1 (remap-2) ra PD6; PA1 phải để Input thả nổi
+#define PIN_LINK_TX_PA1 MCU_PIN1_PA1
+#define PIN_LINK_TX     MCU_PIN1_PD6
+#define LINK_TX_PD_BIT  6 // PD6, dùng khi cấu hình AF thẳng qua thanh ghi
 
-#define PIN_ESP_ACK_WAIT MCU_PIN3
-#define ESP_BOOT_IGNORE_MS 200 // Bỏ qua chân ACK trong lúc ESP boot (GPIO0 nhấp nháy tới ~95 ms)
-#define ESP_ACK_STABLE_MS  20  // ACK hợp lệ khi LOW liên tục ít nhất chừng này ms
+#define PIN_ESP_ACK_WAIT MCU_PIN3 // PA2: nhận serial mềm từ GPIO0 của ESP (bit-bang)
+#define LINK_RX_PA_BIT   2
+#define ESP_BOOT_IGNORE_MS 200 // Chưa gửi/nghe trong lúc ESP boot (GPIO0 nhấp nháy tới ~95 ms)
+#define ESP_REPLY_TIMEOUT_MS 10000UL  // Quá thời gian này không nghe gì từ ESP thì cắt nguồn
+#define ESP_OTA_TIMEOUT_MS   120000UL // Khi ESP báo đang OTA (0xA3)
+#define LINK_FRAME_PERIOD_US 5000     // Chu kỳ lặp khung CH32 -> ESP
 
 #define PIN_ESP_POWER MCU_PIN6
 // Đối với PNP Transistor hoặc P-MOSFET ngắt VCC:
@@ -32,5 +36,8 @@
 #define FLOAT_STABLE_MS         50  // Trạng thái phao phải giữ nguyên liên tục chừng này ms mới chốt (lọc dội tiếp điểm)
 #define FLOAT_SETTLE_TIMEOUT_MS 500 // Quá thời gian này mà phao chưa ổn định thì coi là nhiễu
 #define FLOAT_MAX_SENDS         3   // Số lần gửi tối đa mỗi lần thức (phao đổi trạng thái trong lúc đang gửi)
+#define LOGS_HOLD_MIN_MS        2000   // Đóng cả 2 phao (nối tắt) ít nhất chừng này rồi thả -> chế độ logs; ngắn hơn coi như dội
+#define FLOAT_ERR_HOLD_MS       10000  // Đóng cả 2 phao tới chừng này -> lỗi phao (floatErr), không bật ESP
+#define FLOAT_ERR_RECHECK_MS    60000  // Đang lỗi phao: ngủ có hẹn giờ, thức kiểm lại xem phao đã về trạng thái hợp lệ chưa
 
 #endif
