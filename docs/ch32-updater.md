@@ -125,7 +125,7 @@ Sau khi build, script `ch32v003_extra_scripts.py` tạo thêm trong `.pio/build/
 Muốn ghép tay thì chạy `python tools/ch32_combine.py [updater.bin] [app.bin] [out.bin]`.
 
 Lệnh nạp (SWIO, minichlink):
-- **Chip mới / chip đang chạy firmware cũ (app ở 0x0000):** `minichlink -w .pio/build/ch32v003_power_manager/ch32_full.bin flash -b`. Hoặc tải `ch32_full.bin` trên release về rồi chạy cùng lệnh.
+- **Chip mới / chip đang chạy firmware cũ (app ở 0x0000):** `/mnt/data/.system/platformio/packages/tool-minichlink/minichlink -w .pio/build/ch32v003_power_manager/ch32_full.bin flash -b`. Hoặc tải `ch32_full.bin` trên release về rồi chạy cùng lệnh.
 - **Chỉ nạp lại app** (`pio run -e ch32v003_power_manager -t upload`): ghi `firmware_swio.bin` ở 0x08000800, không đụng updater, đồng thời xóa metadata.
 - **Chỉ nạp lại updater** (`pio run -e ch32v003_updater -t upload`): ghi 2 KB đầu, không đụng app/metadata.
 
@@ -149,7 +149,7 @@ Lưu ý: nạp riêng app khi chip chưa có updater thì chip không chạy, v�
 ### Báo phiên bản và ra lệnh
 - App gửi thêm 1 byte phiên bản ở cuối log trong khung UART (`LINK_LOG_LEN` = 10, `link_protocol.h`), lấy từ `ch32AppHeader.version`, tức đúng giá trị updater đọc ở 0x08C0. Sender vẫn nhận khung kiểu cũ 12 byte của app trước 7b (phiên bản = 0, không rõ).
 - `struct_message` thêm `ch32_ver` và `flags`, `ota_message` thêm `ch32_ver` (phiên bản đích). Cả hai nằm trong byte đệm cuối struct nên kích thước không đổi (24 B và 108 B, có `static_assert`): sender/receiver khác đời vẫn nhận gói của nhau.
-- Receiver (`handleEspNowData`): sender cũ hơn `version.json` thì `ota = 1` (sender). Sender đã mới nhất, `ch32_ver` khác 0 và nhỏ hơn số `ch32` thì `ota = 2` (CH32). Cả hai cần VCC >= `OTA_MIN_VCC_MV` và chờ `OTA_RESEND_COOLDOWN_MS` (1 giờ) giữa 2 lệnh cùng loại, mốc tính riêng. V12 hiện `sender vX / ch32 vY`.
+- Receiver (`handleEspNowData`): sender cũ hơn `version.json` thì `ota = 1` (sender). Sender đã mới nhất, `ch32_ver` khác 0 và nhỏ hơn số `ch32` thì `ota = 2` (CH32). Cả hai cần VCC >= `OTA_MIN_VCC_MV` và chờ `OTA_RESEND_COOLDOWN_MS` (1 giờ) giữa 2 lệnh cùng loại, mốc tính riêng. V10 hiện `rx N / tx N / ch32 N`.
 
 ### Sender tải và nạp (`runCh32UpdateThenShutdown`)
 1. Gửi 0xA3 giữ nguồn như OTA sender, nối Wi-Fi từ `ota_message` (tối đa 20 s), tải `UPDATE_BASE_URL "ch32.bin"` (HTTPS, BearSSL insecure, bộ đệm như OTA sender) thẳng vào flash ESP theo khối 256 B.
@@ -187,7 +187,7 @@ Thời gian chờ của updater (20 s chưa liên lạc / 30 s im lặng) đủ 
 READY lý do 0 lúc sender khởi động (ESP bị reset giữa phiên do app gọi) cũng đi đường này: có ảnh thì nạp, không có thì EXIT, không xin tải.
 
 ### Còn phải thử trên phần cứng
-1. Toàn bộ luồng: app nhận 0xA4 → READY lý do 0 → nạp 130 trang → app mới chạy, V12 lên phiên bản mới.
+1. Toàn bộ luồng: app nhận 0xA4 → READY lý do 0 → nạp 130 trang → app mới chạy, V10 (phần `ch32`) lên phiên bản mới.
 2. Rút pin lúc đang PAGE → cấp nguồn lại vào chế độ cứu → sender nạp lại từ ảnh đã lưu, không bật Wi-Fi.
 3. Chế độ cứu khi chưa có ảnh (vd vừa OTA sender): xin lệnh, tải, nạp. Đo tổng thời gian ESP bật.
 4. UART1 TX (GPIO2) lúc Wi-Fi đang chạy: phần cứng nên không còn lỗi nhịp như serial mềm cũ; vẫn PING 5 s một lần cho 6 lần thử trong 30 s. Kiểm GPIO2 lúc boot: ROM in log 74880 ra GPIO2, CH32 bỏ qua 200 ms đầu; app chỉ vào updater khi nhận 0xA4 hai lần liền.

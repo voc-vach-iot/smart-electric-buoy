@@ -44,7 +44,7 @@ uint32_t g_secretKey = 0; // Nạp từ EEPROM (portal WiFiManager)
 
 // --- Cấu hình lưu EEPROM (bản WiFiManager): token Blynk (+ mã chung SECRET_KEY với bản RELEASE_BUILD) ---
 // Build local: nếu EEPROM chưa có thì lấy mặc định từ secrets.h rồi lưu lại. RELEASE_BUILD: không có mặc định nào, nhập ở portal
-#ifndef OTA_ENABLE
+// Struct + saveCfg có cả ở bản OTA_ENABLE để seedReleaseCfg() ghi sẵn cấu hình cho bản release (OTA GitHub).
 #define CFG_MAGIC 0xB7
 struct CfgData
 {
@@ -58,7 +58,6 @@ struct CfgData
 };
 #define CFG_TMPL_MAGIC 0xC8
 static CfgData cfg;
-static bool blynkConfigured = false;
 
 static void saveCfg()
 {
@@ -68,6 +67,45 @@ static void saveCfg()
     EEPROM.commit();
     EEPROM.end();
 }
+
+#ifndef RELEASE_BUILD
+// Bản build local (cả OTA_ENABLE) ghi sẵn token + mã chung SECRET_KEY vào EEPROM đúng định dạng của bản release.
+// Bản release (OTA từ GitHub) không có secrets.h, đọc EEPROM này nên chạy tiếp được mà không phải nhập lại ở portal.
+// OTA_ENABLE: token luôn lấy theo secrets.h (bản này dùng token cứng). Bản WiFiManager local: giữ token đã nhập ở portal.
+static void seedReleaseCfg()
+{
+    char key[sizeof(cfg.key)];
+    snprintf(key, sizeof(key), "0x%08lX", static_cast<unsigned long>(SECRET_KEY));
+    EEPROM.begin(EEPROM_CFG_SIZE);
+    EEPROM.get(0, cfg);
+    EEPROM.end();
+    bool dirty = cfg.magic != CFG_MAGIC;
+    if (dirty) memset(&cfg, 0, sizeof(cfg)); // tmplMagic = 0 -> loadCfg() của bản release tự điền Template mặc định
+    cfg.token[sizeof(cfg.token) - 1] = 0;
+    cfg.key[sizeof(cfg.key) - 1] = 0;
+#ifdef OTA_ENABLE
+    const bool setToken = strcmp(cfg.token, BLYNK_AUTH_TOKEN) != 0;
+#else
+    const bool setToken = !cfg.token[0];
+#endif
+    if (setToken)
+    {
+        memset(cfg.token, 0, sizeof(cfg.token));
+        strncpy(cfg.token, BLYNK_AUTH_TOKEN, sizeof(cfg.token) - 1);
+        dirty = true;
+    }
+    if (strcmp(cfg.key, key) != 0)
+    {
+        memset(cfg.key, 0, sizeof(cfg.key));
+        strcpy(cfg.key, key);
+        dirty = true;
+    }
+    if (dirty) saveCfg(); // Chỉ ghi flash khi đổi
+}
+#endif
+
+#ifndef OTA_ENABLE
+static bool blynkConfigured = false;
 
 static void loadCfg()
 {
@@ -320,15 +358,24 @@ static void OnDataRecv(uint8_t* mac, uint8_t* incomingData, const uint8_t len)
     hasPendingData = true;
 }
 
-// V12: phiên bản sender và CH32 (lấy từ gói ESP-NOW), dạng "sender v2 / ch32 v1" ("ch32 ?" khi CH32 cũ không báo)
+// V10: 3 phiên bản gộp một chuỗi "rx 2 / tx 2 / ch32 1", số chưa biết ghi "?".
+// tx/ch32 lấy từ gói ESP-NOW; sau khi có điện thì khôi phục từ chuỗi cũ trên server (BLYNK_WRITE(VPIN_FW_VERSION)).
+static uint16_t senderVer = 0;           // 0 = chưa biết
+static uint8_t ch32Ver = 0;              // 0 = chưa biết (CH32 cũ không báo)
+static bool versionsPushed = false;      // Đã ghi V10 từ lần kết nối Blynk này chưa
+static unsigned long blynkConnectedMs = 0;
+static char lastVersions[40] = "";
+
 static void pushVersions()
 {
-    char buf[40];
-    if (pendingMsg.ch32_ver)
-        snprintf(buf, sizeof(buf), "sender v%u / ch32 v%u", pendingMsg.fw_version, pendingMsg.ch32_ver);
-    else
-        snprintf(buf, sizeof(buf), "sender v%u / ch32 ?", pendingMsg.fw_version);
-    Blynk.virtualWrite(VPIN_SENDER_VERSION, buf);
+    char tx[8] = "?", c32[8] = "?", buf[sizeof(lastVersions)];
+    if (senderVer) snprintf(tx, sizeof(tx), "%u", senderVer);
+    if (ch32Ver) snprintf(c32, sizeof(c32), "%u", ch32Ver);
+    snprintf(buf, sizeof(buf), "rx %u / tx %s / ch32 %s", static_cast<unsigned>(FW_VERSION), tx, c32);
+    if (versionsPushed && strcmp(buf, lastVersions) == 0) return; // Không đổi -> không ghi lại
+    Blynk.virtualWrite(VPIN_FW_VERSION, buf);
+    strcpy(lastVersions, buf);
+    versionsPushed = true;
 }
 
 // Xử lý gói tin ESP-NOW
@@ -359,6 +406,9 @@ static void handleEspNowData()
     // ----- 2. DATA_SEND -----
     if (pendingMsg.msg_type == DATA_SEND)
     {
+        senderVer = pendingMsg.fw_version;
+        ch32Ver = pendingMsg.ch32_ver;
+
         if (!esp_now_is_peer_exist(pendingMac))
         {
             uint8_t ch = WiFi.channel();
@@ -766,10 +816,27 @@ BLYNK_WRITE(VPIN_CHECK_UPDATE)
     if (param.asInt() == 1) updateRequested = true;
 }
 
+// V10: chuỗi phiên bản cũ trên server (sync khi kết nối) hoặc app ghi vào. Chỉ đọc "tx N", "ch32 N" để khôi phục
+// khi RAM chưa biết, rồi ghi lại chuỗi hiện tại (pushVersions bỏ qua nếu không đổi -> không lặp ghi).
+// Chịu được chuỗi rỗng, số cũ kiểu "1" (chỉ rx) và "?".
+BLYNK_WRITE(VPIN_FW_VERSION)
+{
+    const char* s = param.asStr();
+    unsigned v;
+    const char* p = s ? strstr(s, "tx ") : nullptr;
+    if (p && !senderVer && sscanf(p + 3, "%u", &v) == 1 && v > 0 && v <= 0xFFFF) senderVer = v;
+    p = s ? strstr(s, "ch32 ") : nullptr;
+    if (p && !ch32Ver && sscanf(p + 5, "%u", &v) == 1 && v > 0 && v <= 0xFF) ch32Ver = v;
+    pushVersions();
+}
+
 BLYNK_CONNECTED()
 {
     rtc.begin();
-    Blynk.virtualWrite(VPIN_FW_VERSION, FW_VERSION);
+    // V10: lấy lại chuỗi cũ để khôi phục tx/ch32; server không trả thì loop() tự ghi sau 5 s
+    versionsPushed = false;
+    blynkConnectedMs = millis();
+    Blynk.syncVirtual(VPIN_FW_VERSION);
     // Cấu hình luôn sync lại; trạng thái bơm (V4, V0) chỉ khôi phục một lần sau khi có điện
     if (!restoreDone)
     {
@@ -794,14 +861,19 @@ void setup()
 
 #ifdef OTA_ENABLE
     // [NẠP TẠM QUA OTA] Wi-Fi cố định, không WiFiManager
+    seedReleaseCfg();
+    // persistent(true): SDK lưu SSID/mật khẩu (chỉ ghi khi đổi) để bản release (WiFiManager autoConnect) tự nối sau OTA
+    WiFi.persistent(true);
     WiFi.mode(WIFI_STA);
-    WiFi.persistent(false);
     WiFi.setAutoReconnect(true);
     initEspNow();
     if (connectWiFi()) startNetworkServices();
     // Khi STA đã nối router thì kênh do router quyết định, ép kênh sẽ làm rớt Wi-Fi
     if (WiFi.status() != WL_CONNECTED) wifi_set_channel(WIFI_CHANNEL);
 #else
+#ifndef RELEASE_BUILD
+    seedReleaseCfg();
+#endif
     loadCfg();
     WiFi.mode(WIFI_AP_STA);
 
@@ -918,6 +990,9 @@ void loop()
         Blynk.run();
     }
 #endif
+
+    // V10 chưa từng có giá trị trên server (sync không trả) -> tự ghi phiên bản sau 5 s
+    if (!versionsPushed && Blynk.connected() && millis() - blynkConnectedMs > 5000) pushVersions();
 
     // Kiểm tra cập nhật: theo yêu cầu từ Blynk hoặc mỗi 6 giờ (không chạy khi vừa khôi phục trạng thái bơm)
     if (!restoring && Blynk.connected() &&

@@ -159,9 +159,8 @@ static_assert(sizeof(ota_message) == 108, "ota_message đổi kích thước: se
 
 // --- OTA kéo firmware từ GitHub Releases ---
 #define FW_VERSION          FW_VERSION_RECEIVER
-#define VPIN_FW_VERSION     V10   // Receiver đẩy FW_VERSION lên đây
+#define VPIN_FW_VERSION     V10   // Chuỗi gộp 3 phiên bản "rx N / tx N / ch32 N" ("?" = chưa biết). Datastream kiểu String
 #define VPIN_CHECK_UPDATE   V11   // Nút Blynk "Kiểm tra cập nhật" (nhấn = 1)
-#define VPIN_SENDER_VERSION V12   // Receiver đẩy chuỗi "sender vX / ch32 vY" (lấy từ gói ESP-NOW). Datastream kiểu String
 #define UPDATE_CHECK_INTERVAL_MS (6UL * 60 * 60 * 1000)
 #define EEPROM_CFG_SIZE     128   // Receiver (bản WiFiManager): token Blynk + mã chung lưu EEPROM
 
