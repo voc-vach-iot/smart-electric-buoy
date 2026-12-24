@@ -368,7 +368,7 @@ static void handleEspNowData()
 
         // PHẢN HỒI ACK TỨC THÌ. Đủ điều kiện thì ACK kèm lệnh OTA + Wi-Fi hiện tại (plaintext, xem config.h):
         //  - sender cũ hơn version.json -> OTA_SENDER;
-        //  - sender đã mới nhất, CH32 báo phiên bản (khác 0) cũ hơn -> OTA_CH32 (cùng cần thì làm sender trước, CH32 lần thức sau);
+        //  - sender đã mới nhất, CH32 báo phiên bản (khác 0) cũ hơn -> OTA_CH32 (cùng cần thì sender trước; sender tự reset mềm (0xA5) rồi báo phiên bản mới nên CH32 được ra lệnh ngay trong cùng lần thức);
         //  - chế độ cứu (MSG_FLAG_CH32_RESCUE): luôn OTA_CH32, không so phiên bản, không tính cooldown.
         // Lệnh nào cũng cần VCC >= OTA_MIN_VCC_MV và receiver đang có Wi-Fi. Cooldown tính riêng cho sender và CH32
         const bool rescue = pendingMsg.flags & MSG_FLAG_CH32_RESCUE;

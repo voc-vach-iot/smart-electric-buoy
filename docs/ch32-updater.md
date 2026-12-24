@@ -154,7 +154,7 @@ Lưu ý: nạp riêng app khi chip chưa có updater thì chip không chạy, v�
 ### Sender tải và nạp (`runCh32UpdateThenShutdown`)
 1. Gửi 0xA3 giữ nguồn như OTA sender, nối Wi-Fi từ `ota_message` (tối đa 20 s), tải `UPDATE_BASE_URL "ch32.bin"` (HTTPS, BearSSL insecure, bộ đệm như OTA sender) thẳng vào flash ESP theo khối 256 B.
 2. Kiểm: kích thước trong (0xD0, 14272], magic APPH ở 0xC0, phiên bản ở 0xC4 bằng `ota_message.ch32_ver` (0 = không kiểm), tính CRC32 trên flash. Ghi bản ghi `{magic "C32I", len, crc, version}`. Xong mới tắt Wi-Fi.
-3. Gửi 0xA4 (`LINK_ESP_CH32_UPDATE`) hai lần cách 3 ms, chờ READY tối đa 1 s, thử 3 lần. App mới chỉ nhận khi 2 byte 0xA4 tới liền nhau trong `ESP_CH32_UPDATE_CONFIRM_MS` (1,5 s; lọc rác log ROM trên GPIO2 nếu ESP reset giữa phiên), app cũ nhận ngay byte đầu. App kiểm magic BOOT ở 0x08, tắt ngắt, nhảy 0x04. App cũ không có updater bỏ qua 0xA4, sender trả 0xA2 như lỗi gửi.
+3. Gửi 0xA4 (`LINK_ESP_CH32_UPDATE`) hai lần cách 3 ms, chờ READY tối đa 1 s, thử 3 lần. App mới chỉ nhận khi 2 byte 0xA4 tới liền nhau trong `ESP_CMD_CONFIRM_MS` (1,5 s; lọc rác log ROM trên GPIO2 nếu ESP reset giữa phiên), app cũ nhận ngay byte đầu. App kiểm magic BOOT ở 0x08, tắt ngắt, nhảy 0x04. App cũ không có updater bỏ qua 0xA4, sender trả 0xA2 như lỗi gửi.
 4. PING → START → PAGE 0..N-1 → END. Mỗi khung chờ trả lời 500 ms, gửi lại tối đa 5 lần khi hết giờ hoặc NAK FRAME/FLASH. NAK khác (RANGE, STATE, CRC, IMAGE) thì làm lại từ PING/START, tối đa 2 lượt. Vẫn lỗi thì gửi EXIT. NAK CRC/IMAGE/RANGE còn xóa magic bản ghi để lần sau tải lại.
 5. END được ACK: updater tắt ESP và reset. Sender chỉ chờ bị cắt nguồn.
 
@@ -193,3 +193,14 @@ READY lý do 0 lúc sender khởi động (ESP bị reset giữa phiên do app g
 4. UART1 TX (GPIO2) lúc Wi-Fi đang chạy: phần cứng nên không còn lỗi nhịp như serial mềm cũ; vẫn PING 5 s một lần cho 6 lần thử trong 30 s. Kiểm GPIO2 lúc boot: ROM in log 74880 ra GPIO2, CH32 bỏ qua 200 ms đầu; app chỉ vào updater khi nhận 0xA4 hai lần liền.
 5. Heap khi tải: BearSSL bộ đệm RX 16 KB (GitHub không hỗ trợ MFLN) cộng HTTPClient; log `Dbg: ch32.bin HTTP ...` in heap còn lại khi bật `DEBUG_MODE`.
 6. Bộ đếm logs trong RAM của CH32 về 0 sau khi nạp (updater reset chip).
+7. OTA sender rồi CH32 trong cùng lần thức: sender gửi 0xA5, reset mềm, eboot chép ảnh (đo thời gian thật, so với `ESP_REBOOT_QUIET_MS` 45 s), bản mới gửi khung sau quãng im, receiver ra OTA_CH32 ngay.
+
+## OTA sender và 0xA5 (link v2)
+Lệnh chép ảnh của eboot nằm trong RTC memory (`core_esp8266_eboot_command.cpp`, `RTC_MEM` 0x60001200), mất khi cắt nguồn. Bản trước báo 0xA1 rồi để CH32 cắt nguồn nên OTA sender không bao giờ được áp dụng. Nay:
+- Sender OTA xong gửi 0xA5 (2 lần), flush, `ESP.restart()`. Bản mới thấy `REASON_SOFT_RESTART` nên chờ khung tới 60 s (`LINK_WAIT_FRAME_AFTER_OTA_MS`).
+- App CH32 nhận 0xA5 hai lần liền: giữ nguồn, bỏ qua mọi byte `ESP_REBOOT_QUIET_MS` = 45 s, đọc lại phao, lặp khung. Pha này mọi lệnh phải tới 2 lần liền; tổng thời hạn `ESP_REBOOT_TIMEOUT_MS` = 90 s tính từ 0xA5 (0xA3 vẫn gia hạn); tối đa `ESP_REBOOT_MAX_PER_WAKE` = 1 lần mỗi lần thức (quá thì vẫn giữ quãng im rồi mới cắt); không tăng bộ đếm wake.
+- Ước thời gian eboot (`bootloaders/eboot/eboot.c`, `copy_raw`): ~106 sector 4 KB, mỗi sector xóa (typ ~45 ms, max ~300 ms) + ghi 16 trang (typ ~0,7 ms, max ~3 ms) + giải nén gzip. Typ ~7 s, xấu nhất ~38 s.
+- Sender mới gửi mọi lệnh ESP→CH32 2 lần cách 3 ms (`LINK_CMD_REPEAT_GAP_MS`). App cũ nhận ngay lần đầu, lần sau vô hại.
+
+**Rủi ro với app CH32 cũ (chưa biết 0xA5):** app cũ bỏ qua 0xA5, nhận 0xA1/0xA2 chỉ một lần. Lúc ESP reset mềm, ROM và eboot in log 74880 ra GPIO2; app cũ đọc ở 19200 có thể ra 0xA1/0xA2 lẻ và cắt nguồn đúng lúc eboot bắt đầu chép, làm hỏng sender (phải nạp lại USB). Tránh: CH32 lên app mới trước khi có OTA sender, tức nạp sender bằng USB đúng bản release mới nhất để receiver ra OTA_CH32 trước.
+

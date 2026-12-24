@@ -97,6 +97,7 @@ static_assert(sizeof(ota_message) == 108, "ota_message đổi kích thước: se
 // RX (GPIO3) nhận khung UART từ CH32 qua Serial (UART0, LINK_BAUD_CH32_TO_ESP); TX (GPIO1) chỉ để debug, cùng baud.
 // GPIO0 không dùng (core để INPUT, trở kéo lên trên module giữ HIGH lúc boot)
 #define LINK_WAIT_FRAME_MS 1500 // Chờ khung đầu từ CH32 tối đa chừng này (CH32 lặp mỗi ~5 ms từ ~200 ms sau cấp nguồn)
+#define LINK_WAIT_FRAME_AFTER_OTA_MS 60000 // Sau reset mềm do OTA (0xA5): CH32 im ESP_REBOOT_QUIET_MS (45 s) tính từ 0xA5 rồi mới lặp khung
 #define VCC_SS8550_OFFSET 0 // Đo trước khi bật WiFi nên không cần bù (cũ: 175 khi đo lúc RF chạy)
 
 // ============================================================================

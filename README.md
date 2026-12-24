@@ -183,13 +183,15 @@ Nhập token Blynk (receiver):
 
 ### OTA sender
 
-Mỗi lần báo trạng thái, sender gửi kèm `FW_VERSION_SENDER` và VCC đo thô. Nếu `version.json` có bản sender mới hơn và VCC >= `OTA_MIN_VCC_MV` (config.h), receiver trả DATA_ACK kèm lệnh OTA, SSID, mật khẩu và kênh Wi-Fi hiện tại, rồi ghi V3. Sender nối Wi-Fi đó, tải `sender.bin.gz` từ release, trong lúc đó gửi 0xA3 mỗi 20 s để CH32 giữ nguồn; xong báo 0xA1 (bản mới chạy ở lần thức sau), lỗi thì 0xA2. Receiver chỉ ra lệnh lại sau tối thiểu 1 giờ. Phiên bản sender hiển thị ở V12.
+> **Lần đầu lên bản có sửa lỗi OTA (0xA5) phải nạp sender bằng USB.** Bản cũ trên mạch báo 0xA1 sau OTA, CH32 cắt nguồn làm mất lệnh chép ảnh của eboot, nên OTA không bao giờ được áp dụng (receiver ra lệnh lại mỗi giờ). Nạp bản release mới nhất để receiver không ra lệnh OTA sender khi CH32 còn app cũ (xem docs/ch32-updater.md, mục rủi ro).
+
+Mỗi lần báo trạng thái, sender gửi kèm `FW_VERSION_SENDER` và VCC đo thô. Nếu `version.json` có bản sender mới hơn và VCC >= `OTA_MIN_VCC_MV` (config.h), receiver trả DATA_ACK kèm lệnh OTA, SSID, mật khẩu và kênh Wi-Fi hiện tại, rồi ghi V3. Sender nối Wi-Fi đó, tải `sender.bin.gz` từ release, trong lúc đó gửi 0xA3 mỗi 20 s để CH32 giữ nguồn; xong gửi 0xA5 rồi tự reset mềm (`ESP.restart()`), lỗi thì 0xA2. Lệnh chép ảnh của eboot (bootloader của core) nằm trong RTC memory, mất nếu cắt nguồn, nên CH32 giữ nguồn: nhận 0xA5 thì bỏ qua mọi byte 45 s (`ESP_REBOOT_QUIET_MS`, đủ cho eboot chép + giải nén cả trường hợp flash chậm), đọc lại phao rồi lặp khung như thường. Bản mới chạy ngay trong cùng lần thức, gửi trạng thái kèm phiên bản mới. Receiver chỉ ra lệnh lại sau tối thiểu 1 giờ. Phiên bản sender hiển thị ở V12.
 
 ### OTA CH32 (qua sender)
 
 CH32 cần có updater (nạp `ch32_full.bin` bằng SWIO một lần, xem [docs/ch32-updater.md](docs/ch32-updater.md)). App CH32 gửi kèm phiên bản (`FW_VERSION_CH32`) trong khung UART, sender chuyển lên receiver, V12 hiển thị.
 
-- Sender đã mới nhất mà CH32 cũ hơn số `ch32` trong `version.json`, VCC >= `OTA_MIN_VCC_MV`: receiver ra lệnh nạp CH32 (ghi V3, cũng chờ tối thiểu 1 giờ giữa 2 lệnh, tính riêng với sender). Cần cập nhật cả hai thì sender trước, CH32 ở lần thức sau.
+- Sender đã mới nhất mà CH32 cũ hơn số `ch32` trong `version.json`, VCC >= `OTA_MIN_VCC_MV`: receiver ra lệnh nạp CH32 (ghi V3, cũng chờ tối thiểu 1 giờ giữa 2 lệnh, tính riêng với sender). Cần cập nhật cả hai thì sender trước, rồi CH32 ngay trong cùng lần thức (sau khi sender tự khởi động lại; cooldown hai loại tính riêng).
 - Sender nối Wi-Fi, tải `ch32.bin` vào flash của ESP (0xF7000–0xFAFFF), kiểm kích thước, đầu ảnh `APPH`, phiên bản, CRC32, rồi tắt Wi-Fi. Sau đó báo CH32 chuyển sang updater và nạp từng trang 64 B (mỗi trang chờ ACK). Xong CH32 tự reset, tắt ESP; app mới chạy ngay. Nạp mất khoảng 6 s cho ảnh 8 KB (130 trang), cộng thời gian tải.
 - **Chế độ cứu**: nếu mất điện giữa lúc nạp (hoặc app CH32 hỏng), lần cấp nguồn sau updater tự bật ESP và báo "cần firmware". Sender nạp lại ảnh đã lưu trong flash ESP (không cần Wi-Fi); không có ảnh thì xin receiver lệnh tải (gói có cờ cứu, không đổi trạng thái bơm, V3 ghi `🛟 CH32 cần firmware`), tải rồi nạp. Không được thì updater ngủ ~30 phút rồi thử lại.
 - CH32 chạy firmware cũ (chưa có updater) vẫn điều khiển bơm bình thường với sender mới, V12 hiện `ch32 ?`, không được ra lệnh OTA.

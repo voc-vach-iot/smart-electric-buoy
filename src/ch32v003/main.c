@@ -235,13 +235,29 @@ static FloatState_t readFloatStable()
     return FLOAT_STATE_NONE;
 }
 
-// Cấp nguồn ESP, lặp khung UART tới khi ESP trả lời, chờ 0xA1/0xA2 rồi ngắt nguồn ESP.
-// Chế độ logs: ESP phát softAP và gửi 0xA3 định kỳ để giữ nguồn, xong thì trả 0xA1
-static void sendStateToEsp(const FloatState_t state)
+// Số lần ESP tự khởi động lại (0xA5) trong lần thức hiện tại, loop() đặt lại khi thức
+static uint8_t espRebootsThisWake = 0;
+
+static uint8_t floatCode(const FloatState_t state)
 {
-    const uint8_t code = state == FLOAT_STATE_EMPTY ? LINK_CH_FLOAT_EMPTY
-                       : state == FLOAT_STATE_FULL  ? LINK_CH_FLOAT_FULL
-                                                    : LINK_CH_MODE_LOGS;
+    return state == FLOAT_STATE_EMPTY ? LINK_CH_FLOAT_EMPTY
+         : state == FLOAT_STATE_FULL  ? LINK_CH_FLOAT_FULL
+                                      : LINK_CH_MODE_LOGS;
+}
+
+// Giữ nguồn ESP, không nghe PA2 (ESP đang reset mềm: ROM + eboot in log 74880 ra GPIO2, eboot chép ảnh mới)
+static void waitEspRebootQuiet()
+{
+    for (uint32_t t = 0; t < ESP_REBOOT_QUIET_MS; t += 100) delayMs(100);
+}
+
+// Cấp nguồn ESP, lặp khung UART tới khi ESP trả lời, chờ 0xA1/0xA2 rồi ngắt nguồn ESP.
+// Chế độ logs: ESP phát softAP và gửi 0xA3 định kỳ để giữ nguồn, xong thì trả 0xA1.
+// 0xA5 (sender vừa OTA xong, tự reset mềm để eboot chép ảnh): giữ nguồn, im ESP_REBOOT_QUIET_MS, đọc lại phao rồi lặp khung lại.
+// Trả trạng thái phao đã gửi thật (có thể khác state nếu phao đổi trong lúc ESP khởi động lại)
+static FloatState_t sendStateToEsp(FloatState_t state)
+{
+    uint8_t code = floatCode(state);
     // Chế độ logs gửi lý do thức của lần trước (để trang logs còn ý nghĩa), ghi 0x03 sau khi xong
     if (code != LINK_CH_MODE_LOGS) logs.lastWake = code;
     printf("-> [LOG]: Gui trang thai %d qua UART\r\n", code);
@@ -258,12 +274,13 @@ static void sendStateToEsp(const FloatState_t state)
     uint32_t limit_ms = ESP_REPLY_TIMEOUT_MS;
     uint32_t elapsed_ms = ESP_BOOT_IGNORE_MS;
     uint8_t gotAck = 0;
-    uint8_t replied = 0; // Đã nghe được byte hợp lệ nào từ ESP chưa
-    int8_t result = 0;   // 1 xong, -1 lỗi gửi
-    // 0xA4 phải tới 2 lần liền (không xen byte khác) cách nhau <= ESP_CH32_UPDATE_CONFIRM_MS mới vào updater:
-    // ESP reset giữa chừng (crash/WDT) thì ROM in log 74880 ra GPIO2, đọc ở 19200 có thể ra byte 0xA4 lẻ
-    uint8_t updPending = 0;
-    uint32_t updAt = 0;
+    uint8_t replied = 0;     // Đã nghe được byte hợp lệ nào từ ESP chưa
+    int8_t result = 0;       // 1 xong, -1 lỗi gửi
+    uint8_t afterReboot = 0; // Đang ở pha sau 0xA5: mọi lệnh phải tới 2 lần liền
+    // Lệnh cần xác nhận (0xA4, 0xA5, và mọi lệnh ở pha sau 0xA5) phải tới 2 lần liền, không xen byte khác, cách nhau
+    // <= ESP_CMD_CONFIRM_MS. ESP reset (crash/WDT/0xA5) thì ROM in log 74880 ra GPIO2, đọc ở 19200 ra byte bất kỳ
+    int16_t pendCode = -1;
+    uint32_t pendAt = 0;
 
     while (elapsed_ms < limit_ms && result == 0)
     {
@@ -279,8 +296,19 @@ static void sendStateToEsp(const FloatState_t state)
             r = linkRxByte(1000);
             elapsed_ms += 1;
         }
+        if (r < 0) continue;
 
-        if (r >= 0 && r != LINK_ESP_CH32_UPDATE) updPending = 0;
+        if (afterReboot || r == LINK_ESP_CH32_UPDATE || r == LINK_ESP_REBOOT)
+        {
+            if (pendCode != r || elapsed_ms - pendAt > ESP_CMD_CONFIRM_MS)
+            {
+                pendCode = r;
+                pendAt = elapsed_ms;
+                continue;
+            }
+        }
+        pendCode = -1;
+
         switch (r)
         {
         case LINK_ESP_GOT: gotAck = 1; replied = 1; break;
@@ -293,18 +321,38 @@ static void sendStateToEsp(const FloatState_t state)
         case LINK_ESP_CH32_UPDATE:
             // ESP đã tải xong ch32.bin: chuyển sang updater, giữ nguồn ESP. Chip chưa nạp updater (không có magic) thì bỏ qua,
             // ESP không thấy READY sẽ trả 0xA2. Updater luôn reset khi xong nên không quay lại đây
-            if (!updPending || elapsed_ms - updAt > ESP_CH32_UPDATE_CONFIRM_MS)
-            {
-                updPending = 1;
-                updAt = elapsed_ms;
-                break;
-            }
             if (*(volatile const uint32_t*)CH32_BOOT_MAGIC_ADDR == CH32_BOOT_UPDATER_MAGIC)
             {
                 printf("-> [LOG]: Chuyen sang updater\r\n");
                 linkTxFlush();
                 __disable_irq();
                 ((void (*)(void))CH32_BOOT_UPDATE_ENTRY)();
+            }
+            break;
+        case LINK_ESP_REBOOT:
+            // ESP đã reset mềm, eboot có thể đang chép ảnh: TUYỆT ĐỐI không cắt nguồn trước khi hết quãng im
+            replied = 1;
+            printf("-> [LOG]: ESP tu khoi dong lai (OTA sender)\r\n");
+            waitEspRebootQuiet();
+            if (espRebootsThisWake >= ESP_REBOOT_MAX_PER_WAKE)
+            {
+                result = 1; // Đã khởi động lại đủ số lần: eboot xong rồi mới cắt, bản mới báo ở lần thức sau
+                break;
+            }
+            espRebootsThisWake++;
+            afterReboot = 1;
+            gotAck = 0;
+            elapsed_ms = 0;
+            limit_ms = ESP_REBOOT_TIMEOUT_MS - ESP_REBOOT_QUIET_MS; // Tổng ESP_REBOOT_TIMEOUT_MS tính từ 0xA5
+            if (code != LINK_CH_MODE_LOGS)
+            {
+                const FloatState_t now = readFloatStable();
+                if (now == FLOAT_STATE_EMPTY || now == FLOAT_STATE_FULL)
+                {
+                    state = now;
+                    code = floatCode(now);
+                    logs.lastWake = code;
+                }
             }
             break;
         default: break;
@@ -333,6 +381,7 @@ static void sendStateToEsp(const FloatState_t state)
     digitalWrite(PIN_ESP_ACK_WAIT, LOW);
     if (code == LINK_CH_MODE_LOGS) logs.lastWake = code;
     printf("-> [LOG]: Da ngat nguon ESP.\r\n");
+    return state;
 }
 
 static void loop()
@@ -373,6 +422,7 @@ static void loop()
 
     printf("\r\n===============================================\r\n");
     logs.wake++;
+    espRebootsThisWake = 0;
 
     // Gửi tới khi trạng thái phao thật khớp với lần gửi gần nhất: phao đổi trạng thái trong lúc đang gửi
     // sẽ không còn cạnh lên nào đánh thức nữa (powerStandby xóa cờ EXTI), nên phải đọc lại trước khi ngủ
@@ -394,8 +444,7 @@ static void loop()
         }
         if (state == lastSentState) break;
 
-        sendStateToEsp(state);
-        lastSentState = state;
+        lastSentState = sendStateToEsp(state);
     }
 
     printf("===============================================\r\n\r\n");

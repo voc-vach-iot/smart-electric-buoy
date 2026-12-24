@@ -27,6 +27,14 @@
  *   ESP gửi 0xA4 hai lần liền -> app kiểm magic "BOOT" của updater, tắt ngắt, nhảy CH32_BOOT_UPDATE_ENTRY (ESP vẫn được cấp nguồn)
  *   Từ đây là giao thức khung của updater (ch32_boot_protocol.h: PING/START/PAGE/END). Xong updater tự tắt ESP, reset
  *   App cũ (chưa có updater) không biết 0xA4: bỏ qua, ESP không thấy READY thì trả 0xA2 như lỗi gửi
+ *
+ * OTA sender (link v2): eboot của core chép ảnh mới theo lệnh lưu trong RTC memory, MẤT khi cắt nguồn. Vì vậy:
+ *   ESP OTA xong -> gửi 0xA5 (2 lần) -> ESP.restart() (reset mềm, RTC còn) -> eboot chép + giải nén ảnh -> bản mới chạy
+ *   CH32 nhận 0xA5 hai lần liền -> GIỮ NGUỒN, bỏ qua mọi byte trong ESP_REBOOT_QUIET_MS, đọc lại phao, lặp khung như thường.
+ *   Pha này mọi lệnh phải tới 2 lần liền; tổng thời hạn ESP_REBOOT_TIMEOUT_MS. Tối đa ESP_REBOOT_MAX_PER_WAKE lần mỗi lần thức.
+ *   Bản mới thấy lý do reset là REASON_SOFT_RESTART nên chờ khung lâu hơn (LINK_WAIT_FRAME_AFTER_OTA_MS) cho qua quãng im.
+ *   App CH32 cũ không biết 0xA5: bỏ qua, ESP vẫn tự reset và áp dụng bản mới, chờ khung không có thì trả 0xA2.
+ * Lệnh ESP->CH32 nào sender mới cũng gửi 2 lần (cách LINK_CMD_REPEAT_GAP_MS); app cũ nhận lần đầu, lần sau vô hại.
  * Chế độ cứu: ESP khởi động mà nhận READY (SOF 0xA5) thay cho khung trên -> nạp ảnh đã lưu hoặc xin receiver lệnh tải.
  */
 #ifndef LINK_PROTOCOL_H
@@ -46,7 +54,10 @@
 #define LINK_ESP_DONE       0xA1 // Xong, cắt nguồn
 #define LINK_ESP_SEND_FAIL  0xA2 // Gửi ESP-NOW lỗi, cắt nguồn, CH32 tăng bộ đếm lỗi
 #define LINK_ESP_OTA_HOLD   0xA3 // Đang OTA/chế độ logs, giữ nguồn thêm (CH32 gia hạn timeout)
-#define LINK_ESP_CH32_UPDATE 0xA4 // Chuyển sang updater để nạp app mới (giữ nguồn ESP). Khác SOF 0x5A/0xA5 của updater
+#define LINK_ESP_CH32_UPDATE 0xA4 // Chuyển sang updater để nạp app mới (giữ nguồn ESP). Khác SOF 0x5A (ESP->CH32) của updater
+#define LINK_ESP_REBOOT     0xA5 // Sender OTA xong, tự reset mềm: CH32 giữ nguồn, im ESP_REBOOT_QUIET_MS rồi lặp khung lại.
+                                 // Trùng giá trị SOF CH32->ESP của updater nhưng khác chiều nên không lẫn
+#define LINK_CMD_REPEAT_GAP_MS 3 // Sender gửi mọi lệnh ESP->CH32 2 lần cách chừng này (CH32 cần 2 lần liền cho 0xA4/0xA5/sau 0xA5)
 
 // Khung: [trạng thái][LINK_CH_LOGS][wake lo,hi][noack lo,hi][fail lo,hi][float lo,hi][lý do thức][phiên bản CH32][xor các byte trước]
 #define LINK_LOG_LEN        10
