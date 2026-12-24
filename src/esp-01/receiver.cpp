@@ -109,9 +109,11 @@ static volatile bool hasPendingData = false;
 
 static bool pumpOn = false;
 
-// OTA sender: phiên bản mới nhất (từ version.json) và mốc lần ra lệnh gần nhất
+// OTA sender/CH32: phiên bản mới nhất (từ version.json) và mốc lần ra lệnh gần nhất (0 = chưa từng ra lệnh)
 static int latestSenderVersion = 0;
-static uint32_t lastSenderOtaOrderMs = 0; // 0 = chưa từng ra lệnh
+static int latestCh32Version = 0;
+static uint32_t lastSenderOtaOrderMs = 0;
+static uint32_t lastCh32OtaOrderMs = 0;
 static void logUpdate(const String& msg);
 
 // Chế độ bơm: TẮT / theo phao (cạn thì bơm) / hẹn giờ
@@ -275,6 +277,17 @@ static void OnDataRecv(uint8_t* mac, uint8_t* incomingData, const uint8_t len)
     hasPendingData = true;
 }
 
+// V12: phiên bản sender và CH32 (lấy từ gói ESP-NOW), dạng "sender v2 / ch32 v1" ("ch32 ?" khi CH32 cũ không báo)
+static void pushVersions()
+{
+    char buf[40];
+    if (pendingMsg.ch32_ver)
+        snprintf(buf, sizeof(buf), "sender v%u / ch32 v%u", pendingMsg.fw_version, pendingMsg.ch32_ver);
+    else
+        snprintf(buf, sizeof(buf), "sender v%u / ch32 ?", pendingMsg.fw_version);
+    Blynk.virtualWrite(VPIN_SENDER_VERSION, buf);
+}
+
 // Xử lý gói tin ESP-NOW
 static void handleEspNowData()
 {
@@ -310,22 +323,38 @@ static void handleEspNowData()
             esp_now_add_peer(pendingMac, ESP_NOW_ROLE_COMBO, ch, nullptr, 0);
         }
 
-        // PHẢN HỒI ACK TỨC THÌ. Có bản sender mới và VCC đủ thì ACK kèm lệnh OTA + Wi-Fi hiện tại (plaintext, xem config.h)
-        const bool orderOta = latestSenderVersion > pendingMsg.fw_version &&
-            pendingMsg.vcc_mv >= OTA_MIN_VCC_MV && WiFi.status() == WL_CONNECTED &&
-            (lastSenderOtaOrderMs == 0 || millis() - lastSenderOtaOrderMs >= OTA_RESEND_COOLDOWN_MS);
-        if (orderOta)
+        // PHẢN HỒI ACK TỨC THÌ. Đủ điều kiện thì ACK kèm lệnh OTA + Wi-Fi hiện tại (plaintext, xem config.h):
+        //  - sender cũ hơn version.json -> OTA_SENDER;
+        //  - sender đã mới nhất, CH32 báo phiên bản (khác 0) cũ hơn -> OTA_CH32 (cùng cần thì làm sender trước, CH32 lần thức sau);
+        //  - chế độ cứu (MSG_FLAG_CH32_RESCUE): luôn OTA_CH32, không so phiên bản, không tính cooldown.
+        // Lệnh nào cũng cần VCC >= OTA_MIN_VCC_MV và receiver đang có Wi-Fi. Cooldown tính riêng cho sender và CH32
+        const bool rescue = pendingMsg.flags & MSG_FLAG_CH32_RESCUE;
+        const bool canOta = pendingMsg.vcc_mv >= OTA_MIN_VCC_MV && WiFi.status() == WL_CONNECTED;
+        const bool senderOld = latestSenderVersion > pendingMsg.fw_version;
+        const bool ch32Old = pendingMsg.ch32_ver != 0 && latestCh32Version > pendingMsg.ch32_ver;
+        uint8_t otaOrder = 0;
+        if (canOta && rescue && latestCh32Version > 0)
+            otaOrder = OTA_CH32;
+        else if (canOta && !rescue && senderOld &&
+            (lastSenderOtaOrderMs == 0 || millis() - lastSenderOtaOrderMs >= OTA_RESEND_COOLDOWN_MS))
+            otaOrder = OTA_SENDER;
+        else if (canOta && !rescue && !senderOld && ch32Old &&
+            (lastCh32OtaOrderMs == 0 || millis() - lastCh32OtaOrderMs >= OTA_RESEND_COOLDOWN_MS))
+            otaOrder = OTA_CH32;
+
+        if (otaOrder)
         {
             ota_message o;
             memset(&o, 0, sizeof(o));
             o.key = SECRET_KEY;
             o.msg_type = DATA_ACK;
-            o.ota = 1;
+            o.ota = otaOrder;
             o.channel = WiFi.channel();
             strncpy(o.ssid, WiFi.SSID().c_str(), sizeof(o.ssid) - 1);
             strncpy(o.pass, WiFi.psk().c_str(), sizeof(o.pass) - 1);
+            o.ch32_ver = otaOrder == OTA_CH32 ? latestCh32Version : 0;
             esp_now_send(pendingMac, reinterpret_cast<uint8_t*>(&o), sizeof(o));
-            lastSenderOtaOrderMs = millis() | 1;
+            (otaOrder == OTA_CH32 ? lastCh32OtaOrderMs : lastSenderOtaOrderMs) = millis() | 1;
         }
         else
         {
@@ -333,6 +362,20 @@ static void handleEspNowData()
             res.key = SECRET_KEY;
             res.msg_type = DATA_ACK;
             esp_now_send(pendingMac, reinterpret_cast<uint8_t*>(&res), sizeof(res));
+        }
+
+        // Chế độ cứu: CH32 đang ở updater, gói không mang trạng thái phao -> không đụng bơm
+        if (rescue)
+        {
+            if (WiFi.status() == WL_CONNECTED)
+            {
+                pushVersions();
+                logUpdate(otaOrder ? "🛟 CH32 cần firmware (chế độ cứu) -> ra lệnh nạp ch32 v" + String(latestCh32Version) +
+                                         " (VCC " + String(pendingMsg.vcc_mv) + " mV)"
+                                   : "🛟 CH32 cần firmware nhưng chưa nạp được (VCC " + String(pendingMsg.vcc_mv) +
+                                         " mV, ch32 trên release v" + String(latestCh32Version) + ")");
+            }
+            return;
         }
 
         // Điều khiển Relay: phao báo cạn -> bơm theo phao (xóa hẹn giờ); đầy -> tắt
@@ -358,9 +401,12 @@ static void handleEspNowData()
             const uint8_t battery_percentage = constrain(percentage, 0, 100);
             Blynk.virtualWrite(V2, battery_percentage);
 
-            Blynk.virtualWrite(VPIN_SENDER_VERSION, pendingMsg.fw_version);
-            if (orderOta)
+            pushVersions();
+            if (otaOrder == OTA_SENDER)
                 logUpdate("⬆ Ra lệnh cập nhật sender v" + String(pendingMsg.fw_version) + " -> v" + String(latestSenderVersion) +
+                          " (VCC " + String(pendingMsg.vcc_mv) + " mV)");
+            else if (otaOrder == OTA_CH32)
+                logUpdate("⬆ Ra lệnh cập nhật CH32 v" + String(pendingMsg.ch32_ver) + " -> v" + String(latestCh32Version) +
                           " (VCC " + String(pendingMsg.vcc_mv) + " mV)");
 
             // V9: bộ đếm logs từ CH32 (thức / ESP không trả lời / lỗi gửi / phao lỗi / lý do thức gần nhất)
@@ -473,7 +519,6 @@ static void startNetworkServices()
 // --- OTA từ GitHub Releases ---
 static volatile bool updateRequested = false;
 static uint32_t lastUpdateCheckMs = 0;
-static int latestCh32Version = 0;
 
 static void logUpdate(const String& msg)
 {
@@ -535,7 +580,7 @@ static void checkForUpdate()
     setupTlsClient(client);
     ESPhttpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
     ESPhttpUpdate.rebootOnUpdate(true);
-    const t_httpUpdate_return ret = ESPhttpUpdate.update(client, UPDATE_BASE_URL "receiver.bin");
+    const t_httpUpdate_return ret = ESPhttpUpdate.update(client, UPDATE_BASE_URL "receiver.bin.gz"); // Bản nén gzip -9, core tự giải nén
 
     // Thành công thì đã reboot; tới đây là lỗi hoặc không có bản mới
     esp_now_register_recv_cb(OnDataRecv);

@@ -25,10 +25,12 @@
  *   CRC32 (ch32_crc32) tính trên [mã][payload], không gồm SOF.
  *   ESP -> CH32: SOF 0x5A, serial mềm GPIO0 -> PA2, 19200 8N1 (updater nhận bit-bang).
  *   CH32 -> ESP: SOF 0xA5, USART1 TX PD6 -> RX ESP, 115200 8N1.
- *   SOF khác hẳn byte của giao thức app (link_protocol.h: 0x01-0x04 và 0xA0-0xA3) nên sender phân biệt được.
+ *   SOF khác hẳn byte của giao thức app (link_protocol.h: 0x01-0x04 và 0xA0-0xA4) nên sender phân biệt được.
+ *   Phía ESP dựng khung bằng ch32_boot_frame()/ch32_boot_page_payload() và nhận bằng ch32_boot_rx_feed() ở cuối file
+ *   (tools/ch32_boot_sim.py biên dịch chính các hàm này để đối chiếu với mô phỏng updater).
  *
  * TRÌNH TỰ (ESP chủ động, CH32 chỉ trả lời; trừ READY tự phát khi chưa liên lạc):
- *   1. CH32 vào updater (app gọi, hoặc app hỏng sau reset = chế độ cứu: CH32 tự bật nguồn ESP).
+ *   1. CH32 vào updater (app nhận LINK_ESP_CH32_UPDATE từ ESP rồi gọi, hoặc app hỏng sau reset = chế độ cứu: CH32 tự bật nguồn ESP).
  *      Tới khi nhận được khung hợp lệ đầu tiên, CH32 gửi READY mỗi CH32_BOOT_READY_PERIOD_MS.
  *   2. ESP gửi PING (CH32 trả READY: phiên bản giao thức, lý do, phiên bản app hiện tại).
  *      ESP chưa có ảnh (đang tải) thì cứ <= 10 s gửi PING một lần để CH32 không hết giờ.
@@ -156,6 +158,81 @@ static inline uint32_t ch32_crc32_update(uint32_t crc, const uint8_t* p, uint32_
 static inline uint32_t ch32_crc32(const uint8_t* p, uint32_t n)
 {
     return ~ch32_crc32_update(0xFFFFFFFFUL, p, n);
+}
+
+// ---------------------------------------------------------------- Phía ESP (sender): dựng/nhận khung
+// Updater không dùng các hàm dưới (static inline không dùng thì không sinh mã).
+static inline uint32_t ch32_get_u32le(const uint8_t* p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static inline void ch32_put_u32le(uint8_t* p, uint32_t v)
+{
+    for (uint8_t i = 0; i < 4; i++, v >>= 8) p[i] = (uint8_t)v;
+}
+
+// Dựng khung [sof][mã][payload][CRC32 LE] vào out (cần len + CH32_BOOT_FRAME_OVERHEAD byte). Trả độ dài khung
+static inline uint32_t ch32_boot_frame(uint8_t* out, uint8_t sof, uint8_t code, const uint8_t* payload, uint32_t len)
+{
+    out[0] = sof;
+    out[1] = code;
+    for (uint32_t i = 0; i < len; i++) out[2 + i] = payload[i];
+    ch32_put_u32le(out + 2 + len, ch32_crc32(out + 1, 1 + len));
+    return len + CH32_BOOT_FRAME_OVERHEAD;
+}
+
+static inline uint32_t ch32_boot_page_count(uint32_t imageLen)
+{
+    return (imageLen + CH32_PAGE_SIZE - 1) / CH32_PAGE_SIZE;
+}
+
+// Payload PAGE (CH32_BOOT_LEN_PAGE byte): [idx][64 B của trang idx]. page = 64 B đọc từ ảnh tại idx * 64;
+// phần nằm sau cuối ảnh (imageLen) đệm 0xFF, giống flash đã xóa
+static inline void ch32_boot_page_payload(uint8_t* out, uint32_t idx, const uint8_t* page, uint32_t imageLen)
+{
+    out[0] = (uint8_t)idx;
+    for (uint32_t i = 0; i < CH32_PAGE_SIZE; i++)
+        out[1 + i] = idx * CH32_PAGE_SIZE + i < imageLen ? page[i] : 0xFF;
+}
+
+// Độ dài payload của khung CH32 -> ESP theo mã; -1 nếu mã lạ
+static inline int32_t ch32_boot_rsp_len(uint8_t code)
+{
+    if (code == CH32_BOOT_RSP_READY) return CH32_BOOT_LEN_READY;
+    if (code == CH32_BOOT_RSP_ACK) return CH32_BOOT_LEN_ACK;
+    if (code == CH32_BOOT_RSP_NAK) return CH32_BOOT_LEN_NAK;
+    return -1;
+}
+
+// Bộ nhận khung CH32 -> ESP từng byte (tự bắt lại SOF khi gặp rác). Khởi tạo bằng 0
+typedef struct
+{
+    uint8_t buf[2 + CH32_BOOT_LEN_READY + CH32_BOOT_CRC_LEN]; // [SOF][mã][payload][CRC]
+    uint8_t n;
+    uint8_t need;
+} ch32_boot_rx_t;
+
+// Nạp 1 byte. Trả mã khung (READY/ACK/NAK) khi vừa đủ một khung đúng CRC, payload ở rx->buf + 2; còn lại trả 0
+static inline uint8_t ch32_boot_rx_feed(ch32_boot_rx_t* rx, uint8_t b)
+{
+    if (rx->n == 1)
+    {
+        const int32_t l = ch32_boot_rsp_len(b);
+        if (l < 0) rx->n = 0; // Mã lạ: bỏ, xét lại byte này như SOF
+        else rx->need = (uint8_t)(l + CH32_BOOT_FRAME_OVERHEAD);
+    }
+    if (rx->n == 0)
+    {
+        if (b == CH32_BOOT_SOF_RSP) rx->buf[rx->n++] = b;
+        return 0;
+    }
+    rx->buf[rx->n++] = b;
+    if (rx->n < rx->need) return 0;
+    rx->n = 0;
+    const uint32_t plen = (uint32_t)rx->need - CH32_BOOT_FRAME_OVERHEAD;
+    if (ch32_get_u32le(rx->buf + 2 + plen) != ch32_crc32(rx->buf + 1, 1 + plen)) return 0;
+    return rx->buf[1];
 }
 
 #endif // CH32_BOOT_PROTOCOL_H

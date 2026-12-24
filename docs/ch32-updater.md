@@ -10,7 +10,7 @@ Không dùng vùng BOOT hệ thống của chip, vì phải reset mới vào đ�
 | Vùng | Địa chỉ | Kích thước | Ghi chú |
 |---|---|---|---|
 | Updater | 0x0000–0x07FF | 2048 B (đang dùng 1948 B) | Chỉ nạp qua SWIO; updater không bao giờ ghi vùng này |
-| App | 0x0800–0x3FBF | 14272 B = 223 trang (app hiện tại 5036 B) | `ch32.bin` trên release là ảnh vùng này |
+| App | 0x0800–0x3FBF | 14272 B = 223 trang (app hiện tại 8296 B) | `ch32.bin` trên release là ảnh vùng này |
 | Metadata | 0x3FC0–0x3FFF | 64 B (trang cuối) | Xem bên dưới |
 
 Flash người dùng được ánh xạ ở cả 0x00000000 và 0x08000000. Code link ở 0x0000xxxx; thanh ghi `FLASH->ADDR` khi xóa/ghi và minichlink dùng 0x0800xxxx.
@@ -141,22 +141,55 @@ Lưu ý: nạp riêng app khi chip chưa có updater thì chip không chạy, v�
 3. **Bit-bang 19200 lúc flash đang ghi:** CPU đứng khoảng 6 ms mỗi trang. Không mất byte vì ESP chỉ gửi khung tiếp theo sau khi nhận ACK. ESP không được gửi dồn.
 4. **PC2 thả nổi** từ lúc reset tới lệnh đầu của updater (vài µs ở 8 MHz). Trước đây app để nổi khoảng 1 s (`delayMs(1000)` trước `setup()`), nên giờ tốt hơn. Reset phần mềm sau khi nạp xong cũng chỉ thả nổi trong khoảng thời gian đó.
 5. **App gọi updater khi PLL 48 MHz đang chạy:** updater chuyển về HSI 24 MHz và giữ nguyên độ trễ flash của app (1 wait state, vẫn đúng). Sau đó luôn reset, nên app luôn khởi động từ trạng thái sạch.
-6. **Chế độ cứu với sender cũ** (chưa hiểu READY): ESP bật khoảng 20 s mỗi 30 phút. Trung bình khoảng 0.8 mA (ESP ~70 mA). Pin chịu được vài ngày tới vài tuần, đủ thời gian nạp lại bằng SWIO.
+6. **Chế độ cứu với sender cũ** (trước bước 7b, chưa hiểu READY): ESP bật khoảng 20 s mỗi 30 phút. Trung bình khoảng 0.8 mA (ESP ~70 mA). Pin chịu được vài ngày tới vài tuần, đủ thời gian nạp lại bằng SWIO.
 7. **Updater còn trống 100 B.** Thêm tính năng (ví dụ kiểm phiên bản tối thiểu) thì phải lên 3 KB. Khi đó app phải dời tới 0x0C00 (vẫn là bội 1 KB), đổi `ld/ch32v003_app.ld`, `CH32_UPDATER_SIZE`, `CH32_APP_ENTRY`, và tất cả chip phải nạp lại bằng SWIO.
 
-## Việc của bước 7b
+## Cập nhật qua sender (bước 7b, đã làm)
 
-1. **App (`src/ch32v003/main.c`, `link_protocol.h`)**: thêm lệnh ESP→CH32 (ví dụ 0xA4 "cập nhật CH32"). App nhận lệnh này khi ESP đang bật thì:
-   - kiểm `*(uint32_t*)CH32_BOOT_MAGIC_ADDR == CH32_BOOT_UPDATER_MAGIC`;
-   - tắt ngắt (`__disable_irq()`), không tắt nguồn ESP;
-   - nhảy `((void(*)(void))CH32_BOOT_UPDATE_ENTRY)()`.
-   
-   Nên để app kiểm magic trước, vì chip nạp firmware cũ không có updater.
-2. **Sender (`src/esp-01/sender.cpp`)**:
-   - Khi receiver báo có bản CH32 mới: tải `ch32.bin` từ GitHub release về flash (LittleFS hoặc vùng flash riêng; env hiện không có FS, cần chọn chỗ lưu).
-   - Kiểm kích thước ≤ 14272 và magic APPH ở 0xC0. Tính CRC32 bằng `ch32_crc32_update`.
-   - Xong mới tắt WiFi (đỡ nhiễu và đỡ sụt áp), gửi lệnh cho app, chờ READY reason=0, rồi PING → START → PAGE 0..N-1 (trang cuối đệm 0xFF) → END.
-   - Nhận được READY reason=1 lúc khởi động (chế độ cứu) thì làm như trên; không có ảnh thì tải trước, trong lúc tải gửi PING ≤ 10 s một lần. Không tải được thì gửi EXIT.
-   - Giữ nguồn: trong phiên updater, CH32 không cắt nguồn ESP cho tới khi xong hoặc hết giờ, nên không cần 0xA3.
-3. **Receiver**: đọc `ch32` trong `version.json` (CI đã có từ `FW_VERSION_CH32`), so với phiên bản CH32 mà sender báo lên (app gửi `FW_VERSION_CH32` trong khung logs, hoặc sender lấy từ READY), rồi ra lệnh cho sender.
-4. **Kiểm cuối 7b**: mất điện giữa chừng (rút pin lúc đang PAGE) → lần cấp nguồn sau phải vào chế độ cứu và nạp lại được.
+### Báo phiên bản và ra lệnh
+- App gửi thêm 1 byte phiên bản ở cuối log trong khung UART (`LINK_LOG_LEN` = 10, `link_protocol.h`), lấy từ `ch32AppHeader.version`, tức đúng giá trị updater đọc ở 0x08C0. Sender vẫn nhận khung kiểu cũ 12 byte của app trước 7b (phiên bản = 0, không rõ).
+- `struct_message` thêm `ch32_ver` và `flags`, `ota_message` thêm `ch32_ver` (phiên bản đích). Cả hai nằm trong byte đệm cuối struct nên kích thước không đổi (24 B và 108 B, có `static_assert`): sender/receiver khác đời vẫn nhận gói của nhau.
+- Receiver (`handleEspNowData`): sender cũ hơn `version.json` thì `ota = 1` (sender). Sender đã mới nhất, `ch32_ver` khác 0 và nhỏ hơn số `ch32` thì `ota = 2` (CH32). Cả hai cần VCC >= `OTA_MIN_VCC_MV` và chờ `OTA_RESEND_COOLDOWN_MS` (1 giờ) giữa 2 lệnh cùng loại, mốc tính riêng. V12 hiện `sender vX / ch32 vY`.
+
+### Sender tải và nạp (`runCh32UpdateThenShutdown`)
+1. Gửi 0xA3 giữ nguồn như OTA sender, nối Wi-Fi từ `ota_message` (tối đa 20 s), tải `UPDATE_BASE_URL "ch32.bin"` (HTTPS, BearSSL insecure, bộ đệm như OTA sender) thẳng vào flash ESP theo khối 256 B.
+2. Kiểm: kích thước trong (0xD0, 14272], magic APPH ở 0xC0, phiên bản ở 0xC4 bằng `ota_message.ch32_ver` (0 = không kiểm), tính CRC32 trên flash. Ghi bản ghi `{magic "C32I", len, crc, version}`. Xong mới tắt Wi-Fi.
+3. Gửi 0xA4 (`LINK_ESP_CH32_UPDATE`), chờ READY tối đa 1 s, thử 3 lần. App kiểm magic BOOT ở 0x08, tắt ngắt, nhảy 0x04. App cũ không có updater bỏ qua 0xA4, sender trả 0xA2 như lỗi gửi.
+4. PING → START → PAGE 0..N-1 → END. Mỗi khung chờ trả lời 500 ms, gửi lại tối đa 5 lần khi hết giờ hoặc NAK FRAME/FLASH. NAK khác (RANGE, STATE, CRC, IMAGE) thì làm lại từ PING/START, tối đa 2 lượt. Vẫn lỗi thì gửi EXIT. NAK CRC/IMAGE/RANGE còn xóa magic bản ghi để lần sau tải lại.
+5. END được ACK: updater tắt ESP và reset. Sender chỉ chờ bị cắt nguồn.
+
+Khung dựng và giải mã bằng các hàm `ch32_boot_frame`, `ch32_boot_page_payload`, `ch32_boot_rx_feed` ở cuối `ch32_boot_protocol.h` (updater không dùng nên không tốn chỗ). `tools/ch32_boot_sim.py` biên dịch chính các hàm này, đối chiếu từng byte với mô hình Python của sender và updater, và chạy các ca lỗi:
+
+```
+python tools/ch32_boot_sim.py [ch32.bin] [--golden khung.txt]
+```
+
+### Vùng lưu ảnh trong flash ESP (sender, `eagle.flash.1m.ld`, không FS)
+
+| Vùng | Địa chỉ flash |
+|---|---|
+| Sketch | 0x00000 – ~0x6C000 (sender ~432 KB) |
+| Ảnh ch32.bin | 0xF7000 – 0xFAFEF (4 sector = 16 KB ngay dưới `_FS_start`; ảnh tối đa 14272 B) |
+| Bản ghi ảnh | 0xFAFF0 (16 B cuối vùng) |
+| EEPROM / RF cal / Wi-Fi SDK | 0xFB000 / 0xFC000 / 0xFD000 – 0xFFFFF |
+
+Địa chỉ tính lúc chạy từ `_FS_start`, và sender kiểm vùng này nằm sau sketch đang chạy (`ESP.getSketchSize()`). OTA sender ghi bản tạm sát dưới `_FS_start` nên sẽ đè lên ảnh: bản ghi hỏng thì coi như không có ảnh, lần sau tải lại. Thứ tự "sender trước, CH32 sau" làm việc này không gây hại.
+
+### Chế độ cứu (`runCh32Rescue`)
+Sender khởi động mà nhận READY (SOF 0xA5) thay cho khung trạng thái:
+1. PING ngay để updater ngừng phát READY và chuyển sang hạn 30 s im lặng. Từ đó, mọi bước chậm (ESP-NOW, Wi-Fi, TLS, tải) đều PING mỗi 5 s (`CH32_RESCUE_PING_MS`), không chờ trả lời.
+2. Ảnh lưu trong flash ESP còn đúng (bản ghi + CRC) thì nạp luôn, không cần Wi-Fi.
+3. Không có ảnh: gửi `struct_message` có `MSG_FLAG_CH32_RESCUE` (không đổi bơm). Receiver trả `ota = 2` nếu VCC đủ và đã biết số `ch32` trên release, không so phiên bản, không tính cooldown, rồi ghi V3. Sau đó tải như trên và nạp.
+4. Không có ảnh, không được lệnh hoặc tải lỗi thì gửi EXIT: updater tắt ESP, ngủ ~30 phút rồi thử lại.
+
+Thời gian chờ của updater (20 s chưa liên lạc / 30 s im lặng) đủ vì sender PING ngay khi thấy READY rồi giữ bằng PING mỗi 5 s. Không cần sửa updater (vẫn 1948 B).
+
+READY lý do 0 lúc sender khởi động (ESP bị reset giữa phiên do app gọi) cũng đi đường này: có ảnh thì nạp, không có thì EXIT, không xin tải.
+
+### Còn phải thử trên phần cứng
+1. Toàn bộ luồng: app nhận 0xA4 → READY lý do 0 → nạp 130 trang → app mới chạy, V12 lên phiên bản mới.
+2. Rút pin lúc đang PAGE → cấp nguồn lại vào chế độ cứu → sender nạp lại từ ảnh đã lưu, không bật Wi-Fi.
+3. Chế độ cứu khi chưa có ảnh (vd vừa OTA sender): xin lệnh, tải, nạp. Đo tổng thời gian ESP bật.
+4. SoftwareSerial TX của ESP lúc Wi-Fi đang chạy: PING có thể hỏng (updater NAK, không tính là liên lạc). PING 5 s một lần cho 6 lần thử trong 30 s.
+5. Heap khi tải: BearSSL bộ đệm RX 16 KB (GitHub không hỗ trợ MFLN) cộng HTTPClient; log `Dbg: ch32.bin HTTP ...` in heap còn lại khi bật `DEBUG_MODE`.
+6. Bộ đếm logs trong RAM của CH32 về 0 sau khi nạp (updater reset chip).

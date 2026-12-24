@@ -15,6 +15,14 @@
  *   CH32 gửi khung [0x03][0x04][log...][xor] (lý do thức trong khung là của lần trước)
  *   ESP trả 0xA0, không gửi ESP-NOW, phát softAP Phao-Logs-XXXX (trang 192.168.4.1), gửi 0xA3 định kỳ để giữ nguồn
  *   Hết LOGS_AP_DURATION_MS hoặc bấm Thoát -> ESP tắt AP, trả 0xA1 -> CH32 cắt nguồn, ghi lý do thức = 0x03
+ *
+ * Cập nhật CH32 (bước 7b, docs/ch32-updater.md). Byte cuối của log là phiên bản app CH32 (FW_VERSION_CH32, đọc từ
+ * đầu ảnh app), receiver so với "ch32" trong version.json:
+ *   Receiver ra lệnh (ota_message.ota = 2) -> ESP giữ nguồn bằng 0xA3, tải ch32.bin vào flash ESP, kiểm xong mới tắt Wi-Fi
+ *   ESP gửi 0xA4 -> app kiểm magic "BOOT" của updater, tắt ngắt, nhảy CH32_BOOT_UPDATE_ENTRY (ESP vẫn được cấp nguồn)
+ *   Từ đây là giao thức khung của updater (ch32_boot_protocol.h: PING/START/PAGE/END). Xong updater tự tắt ESP, reset
+ *   App cũ (chưa có updater) không biết 0xA4: bỏ qua, ESP không thấy READY thì trả 0xA2 như lỗi gửi
+ * Chế độ cứu: ESP khởi động mà nhận READY (SOF 0xA5) thay cho khung trên -> nạp ảnh đã lưu hoặc xin receiver lệnh tải.
  */
 #ifndef LINK_PROTOCOL_H
 #define LINK_PROTOCOL_H
@@ -33,10 +41,13 @@
 #define LINK_ESP_DONE       0xA1 // Xong, cắt nguồn
 #define LINK_ESP_SEND_FAIL  0xA2 // Gửi ESP-NOW lỗi, cắt nguồn, CH32 tăng bộ đếm lỗi
 #define LINK_ESP_OTA_HOLD   0xA3 // Đang OTA/chế độ logs, giữ nguồn thêm (CH32 gia hạn timeout)
+#define LINK_ESP_CH32_UPDATE 0xA4 // Chuyển sang updater để nạp app mới (giữ nguồn ESP). Khác SOF 0x5A/0xA5 của updater
 
-// Khung: [trạng thái][LINK_CH_LOGS][wake lo,hi][noack lo,hi][fail lo,hi][float lo,hi][lý do thức][xor các byte trước]
-#define LINK_LOG_LEN        9
+// Khung: [trạng thái][LINK_CH_LOGS][wake lo,hi][noack lo,hi][fail lo,hi][float lo,hi][lý do thức][phiên bản CH32][xor các byte trước]
+#define LINK_LOG_LEN        10
 #define LINK_FRAME_LEN      (2 + LINK_LOG_LEN + 1)
+// App CH32 cũ (trước bước 7b) gửi khung thiếu byte phiên bản; sender vẫn nhận để còn điều khiển bơm (phiên bản = 0, không rõ)
+#define LINK_FRAME_LEN_V1   (LINK_FRAME_LEN - 1)
 
 static inline unsigned char link_xor(const unsigned char* p, unsigned char n)
 {

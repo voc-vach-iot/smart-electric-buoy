@@ -6,7 +6,7 @@
 // #define DEBUG_MODE 
 
 #define WIFI_CHANNEL 6
-// Nơi đăng release (receiver.bin, sender.bin, version.json)
+// Nơi đăng release (receiver.bin(.gz), sender.bin(.gz), ch32.bin, version.json). OTA ESP tải bản .gz (core tự giải nén khi khởi động)
 #define UPDATE_BASE_URL "https://github.com/voc-vach-iot/smart-electric-buoy/releases/latest/download/"
 #include "link_protocol.h"
 #include "fw_version.h"
@@ -54,7 +54,13 @@ typedef struct struct_message
     // OTA sender: sender báo phiên bản + VCC chưa bị giới hạn (battery_voltage đã kẹp tối đa BATTERY_MAX)
     uint16_t fw_version;      // FW_VERSION_SENDER
     uint16_t vcc_mv;          // VCC đo thô (mV)
+    // Bước 7b. Nằm trong 2 byte đệm cuối struct cũ (vẫn 24 B), nên sender cũ (gửi 0 ở đây) vẫn nói chuyện được với receiver mới
+    uint8_t ch32_ver;         // Phiên bản app CH32 (khung UART hoặc READY của updater), 0 = không rõ (CH32 cũ)
+    uint8_t flags;            // MSG_FLAG_*
 } struct_message;
+
+// Chế độ cứu: updater CH32 báo app hỏng. Gói này không điều khiển bơm; receiver trả ota = OTA_CH32 nếu VCC đủ
+#define MSG_FLAG_CH32_RESCUE 0x01
 
 // DATA_ACK có kèm lệnh OTA (dùng thay struct_message khi có bản sender mới). Hai trường đầu giống struct_message.
 // RỦI RO: SSID/mật khẩu Wi-Fi gửi PLAINTEXT qua ESP-NOW unicast, ai nghe được gói này (rất gần, đúng lúc có update)
@@ -63,14 +69,22 @@ typedef struct ota_message
 {
     uint32_t key;
     uint8_t msg_type;   // DATA_ACK
-    uint8_t ota;        // 1 = cập nhật firmware ngay
+    uint8_t ota;        // OTA_SENDER / OTA_CH32
     uint8_t channel;    // Kênh router
     char ssid[33];
     char pass[65];
+    uint8_t ch32_ver;   // OTA_CH32: phiên bản ch32.bin trên release (sender kiểm đầu ảnh), 0 = không kiểm. Nằm trong byte đệm cũ
 } ota_message;
 
+#define OTA_SENDER 1 // Tải sender.bin.gz rồi tự cập nhật
+#define OTA_CH32   2 // Tải ch32.bin vào flash ESP rồi nạp CH32 qua updater (docs/ch32-updater.md)
+
+// Thêm trường mới vào đệm cuối để không đổi kích thước: sender/receiver khác đời vẫn nhận gói của nhau
+static_assert(sizeof(struct_message) == 24, "struct_message đổi kích thước: sender/receiver cũ sẽ bỏ gói");
+static_assert(sizeof(ota_message) == 108, "ota_message đổi kích thước: sender cũ sẽ bỏ lệnh OTA");
+
 #define OTA_MIN_VCC_MV         3200 // Chỉ OTA khi VCC sender >= mức này (theo yêu cầu; lưu ý VCC sau HT7333 thường chỉ ~3300)
-#define OTA_RESEND_COOLDOWN_MS (60UL * 60 * 1000) // Receiver không ra lệnh OTA lại trong khoảng này (tránh vòng lặp khi OTA lỗi)
+#define OTA_RESEND_COOLDOWN_MS (60UL * 60 * 1000) // Receiver không ra lệnh OTA lại trong khoảng này (tránh vòng lặp khi OTA lỗi). Sender và CH32 tính riêng
 
 #define BATTERY_MAX      3300 // Điện áp sau ổn áp (hoặc pin đã vơi)
 #define BATTERY_WARNING  2800 // Mức nên báo về điện thoại để đi sạc
@@ -104,6 +118,15 @@ typedef struct ota_message
 #define SENDER_WIFI_TIMEOUT_MS  20000
 #define SENDER_OTA_HOLD_MS      20000 // Gửi lại 0xA3 mỗi chừng này để CH32 giữ nguồn (mỗi 0xA3 gia hạn lại 120 s)
 #define LOGS_AP_DURATION_MS     180000 // Chế độ logs: giữ softAP Phao-Logs-XXXX chừng này rồi tắt
+
+// --- Cập nhật CH32 qua updater (ch32_boot_protocol.h) ---
+#define LINK_V1_GRACE_MS        20    // Thấy khung kiểu cũ (thiếu byte phiên bản) thì chờ thêm chừng này xem có khung mới không
+#define CH32_DL_STALL_MS        10000 // Tải ch32.bin: quá chừng này không nhận thêm byte nào thì bỏ
+#define CH32_ENTER_TRIES        3     // Gửi 0xA4 tối đa chừng này lần
+#define CH32_ENTER_WAIT_MS      1000  // Sau mỗi 0xA4 chờ READY (updater gửi mỗi 100 ms) chừng này
+#define CH32_BOOT_RETRIES       5     // Mỗi khung PING/START/PAGE/END gửi lại tối đa chừng này lần (NAK FRAME/FLASH, hết giờ)
+#define CH32_FLASH_ATTEMPTS     2     // Nạp lại từ START tối đa chừng này lần
+#define CH32_RESCUE_PING_MS     5000  // Chế độ cứu: PING giữ updater (bỏ phiên sau 30 s im lặng) trong lúc ESP-NOW/Wi-Fi/tải
 #endif
 
 // Định nghĩa chân cắm cho Receiver
@@ -133,7 +156,7 @@ typedef struct ota_message
 #define FW_VERSION          FW_VERSION_RECEIVER
 #define VPIN_FW_VERSION     V10   // Receiver đẩy FW_VERSION lên đây
 #define VPIN_CHECK_UPDATE   V11   // Nút Blynk "Kiểm tra cập nhật" (nhấn = 1)
-#define VPIN_SENDER_VERSION V12   // Receiver đẩy phiên bản firmware sender (lấy từ gói ESP-NOW)
+#define VPIN_SENDER_VERSION V12   // Receiver đẩy chuỗi "sender vX / ch32 vY" (lấy từ gói ESP-NOW). Datastream kiểu String
 #define UPDATE_CHECK_INTERVAL_MS (6UL * 60 * 60 * 1000)
 #define EEPROM_CFG_SIZE     128   // Receiver (bản WiFiManager): token Blynk + mã chung lưu EEPROM
 

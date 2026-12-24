@@ -141,7 +141,7 @@ Hai điểm trong firmware CH32 để giữ dòng ngủ thấp:
 | V9 | String | thiết bị -> app | Bộ đếm log của phao: `wake,noack,fail,float,last` |
 | V10 | String | thiết bị -> app | Phiên bản firmware receiver |
 | V11 | Integer 0/1 | app -> thiết bị | Nút "Kiểm tra cập nhật" (nhấn = 1, receiver tự đặt về 0) |
-| V12 | Integer | thiết bị -> app | Phiên bản firmware sender |
+| V12 | String | thiết bị -> app | Phiên bản firmware sender và CH32, dạng `sender v2 / ch32 v1` (`ch32 ?` khi CH32 chạy firmware cũ chưa báo phiên bản) |
 
 Tự dựng template Blynk: tạo template, thêm datastream theo bảng trên (đúng số chân và kiểu dữ liệu), gắn widget tùy ý, tạo thiết bị rồi lấy Template ID, Template Name, Auth Token. Ở portal WiFiManager của receiver nhập 3 giá trị này cùng Wi-Fi nhà. Đổi template sau này: mở lại portal (xóa Wi-Fi đã lưu hoặc để mất token) và nhập lại.
 
@@ -149,7 +149,7 @@ Tự dựng template Blynk: tạo template, thêm datastream theo bảng trên (
 
 1. Nối tắt cả 2 chân phao (FULL và EMPTY cùng đóng) khoảng 2–3 s rồi thả. Ngắn hơn 2 s bị bỏ qua; giữ từ 10 s trở lên bị tính là lỗi phao (không bật Wi-Fi).
 2. Trên điện thoại, kết nối Wi-Fi `Phao-Logs-XXXX` (XXXX = 4 ký tự cuối MAC của sender, không mật khẩu).
-3. Mở `http://192.168.4.1` (thường điện thoại tự mở). Trang hiện bộ đếm wake/noack/fail/lỗi phao, lý do thức gần nhất, VCC, phiên bản sender, thời gian còn lại; `/json` trả cùng dữ liệu dạng JSON.
+3. Mở `http://192.168.4.1` (thường điện thoại tự mở). Trang hiện bộ đếm wake/noack/fail/lỗi phao, lý do thức gần nhất, VCC, phiên bản sender / CH32, thời gian còn lại; `/json` trả cùng dữ liệu dạng JSON.
 4. Wi-Fi tự tắt sau 3 phút, hoặc bấm "Thoát". Chế độ này không bật/tắt bơm và không gửi gì cho receiver.
 
 ## Nâng cấp từ bản cũ
@@ -160,9 +160,9 @@ Tự dựng template Blynk: tạo template, thêm datastream theo bảng trên (
 
 ## OTA qua GitHub Releases
 
-Receiver tự kiểm tra `version.json` mỗi 6 giờ (hoặc nhấn nút Blynk V11) và tự nạp `receiver.bin` nếu số `receiver` lớn hơn `FW_VERSION_RECEIVER`. Phiên bản hiện tại hiển thị ở V10.
+Receiver tự kiểm tra `version.json` mỗi 6 giờ (hoặc nhấn nút Blynk V11) và tự nạp `receiver.bin.gz` nếu số `receiver` lớn hơn `FW_VERSION_RECEIVER`. Phiên bản hiện tại hiển thị ở V10.
 
-Phát hành: tăng số trong `include/fw_version.h`, commit, gắn tag `v*` rồi đẩy tag lên GitHub. Workflow `.github/workflows/release.yml` build và đăng `receiver.bin`, `sender.bin`, `ch32.bin`, `version.json`.
+Phát hành: tăng số trong `include/fw_version.h`, commit, gắn tag `v*` rồi đẩy tag lên GitHub. Workflow `.github/workflows/release.yml` build và đăng `receiver.bin`, `sender.bin` (nạp tay), `receiver.bin.gz`, `sender.bin.gz` (bản `gzip -9` cho OTA: tải nhanh hơn ~28%, core ESP8266 tự giải nén khi khởi động lại), `ch32.bin` (ảnh app CH32, không nén), `ch32_full.bin` (nạp SWIO lần đầu), `version.json`. Bản ESP cũ (v1) vẫn tải `.bin` thường nên giữ cả hai.
 
 Bản release (build với `-D RELEASE_BUILD`) KHÔNG chứa bí mật nào, nên không cần tạo Actions secrets. Wi-Fi, token Blynk và mã chung `SECRET_KEY` do người dùng nhập ở portal WiFiManager rồi lưu trong flash (EEPROM), nên OTA không làm mất.
 
@@ -176,6 +176,15 @@ Nhập token Blynk (receiver):
 
 ### OTA sender
 
-Mỗi lần báo trạng thái, sender gửi kèm `FW_VERSION_SENDER` và VCC đo thô. Nếu `version.json` có bản sender mới hơn và VCC >= `OTA_MIN_VCC_MV` (config.h), receiver trả DATA_ACK kèm lệnh OTA, SSID, mật khẩu và kênh Wi-Fi hiện tại, rồi ghi V3. Sender nối Wi-Fi đó, tải `sender.bin` từ release, trong lúc đó gửi 0xA3 mỗi 20 s để CH32 giữ nguồn; xong báo 0xA1 (bản mới chạy ở lần thức sau), lỗi thì 0xA2. Receiver chỉ ra lệnh lại sau tối thiểu 1 giờ. Phiên bản sender hiển thị ở V12.
+Mỗi lần báo trạng thái, sender gửi kèm `FW_VERSION_SENDER` và VCC đo thô. Nếu `version.json` có bản sender mới hơn và VCC >= `OTA_MIN_VCC_MV` (config.h), receiver trả DATA_ACK kèm lệnh OTA, SSID, mật khẩu và kênh Wi-Fi hiện tại, rồi ghi V3. Sender nối Wi-Fi đó, tải `sender.bin.gz` từ release, trong lúc đó gửi 0xA3 mỗi 20 s để CH32 giữ nguồn; xong báo 0xA1 (bản mới chạy ở lần thức sau), lỗi thì 0xA2. Receiver chỉ ra lệnh lại sau tối thiểu 1 giờ. Phiên bản sender hiển thị ở V12.
+
+### OTA CH32 (qua sender)
+
+CH32 cần có updater (nạp `ch32_full.bin` bằng SWIO một lần, xem [docs/ch32-updater.md](docs/ch32-updater.md)). App CH32 gửi kèm phiên bản (`FW_VERSION_CH32`) trong khung UART, sender chuyển lên receiver, V12 hiển thị.
+
+- Sender đã mới nhất mà CH32 cũ hơn số `ch32` trong `version.json`, VCC >= `OTA_MIN_VCC_MV`: receiver ra lệnh nạp CH32 (ghi V3, cũng chờ tối thiểu 1 giờ giữa 2 lệnh, tính riêng với sender). Cần cập nhật cả hai thì sender trước, CH32 ở lần thức sau.
+- Sender nối Wi-Fi, tải `ch32.bin` vào flash của ESP (0xF7000–0xFAFFF), kiểm kích thước, đầu ảnh `APPH`, phiên bản, CRC32, rồi tắt Wi-Fi. Sau đó báo CH32 chuyển sang updater và nạp từng trang 64 B (mỗi trang chờ ACK). Xong CH32 tự reset, tắt ESP; app mới chạy ngay. Nạp mất khoảng 6 s cho ảnh 8 KB (130 trang), cộng thời gian tải.
+- **Chế độ cứu**: nếu mất điện giữa lúc nạp (hoặc app CH32 hỏng), lần cấp nguồn sau updater tự bật ESP và báo "cần firmware". Sender nạp lại ảnh đã lưu trong flash ESP (không cần Wi-Fi); không có ảnh thì xin receiver lệnh tải (gói có cờ cứu, không đổi trạng thái bơm, V3 ghi `🛟 CH32 cần firmware`), tải rồi nạp. Không được thì updater ngủ ~30 phút rồi thử lại.
+- CH32 chạy firmware cũ (chưa có updater) vẫn điều khiển bơm bình thường với sender mới, V12 hiện `ch32 ?`, không được ra lệnh OTA.
 
 Rủi ro đã chấp nhận: SSID và mật khẩu Wi-Fi gửi dạng plaintext qua ESP-NOW unicast, chỉ khi có update. Ai bắt được gói ở thời điểm đó đọc được mật khẩu.

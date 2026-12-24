@@ -5,6 +5,10 @@
 #include "ch32v003_debug.h"
 #include "user_config.h"
 #include "link_protocol.h"
+#include "ch32_boot_protocol.h"
+
+// Đầu ảnh app (src/ch32v003_app/app_header.c): phiên bản báo ESP lấy đúng giá trị updater thấy
+extern const ch32_app_header_t ch32AppHeader;
 
 // Bộ đếm logs (RAM giữ trong Standby, tràn thì quay vòng)
 typedef struct
@@ -86,6 +90,7 @@ static void linkSendFrame(const uint8_t state)
     f[6] = (uint8_t)logs.sendFail;  f[7] = (uint8_t)(logs.sendFail >> 8);
     f[8] = (uint8_t)logs.floatErr;  f[9] = (uint8_t)(logs.floatErr >> 8);
     f[10] = logs.lastWake;
+    f[11] = (uint8_t)ch32AppHeader.version;
     f[LINK_FRAME_LEN - 1] = link_xor(f, LINK_FRAME_LEN - 1);
     for (uint8_t i = 0; i < LINK_FRAME_LEN; i++) linkTxByte(f[i]);
     linkTxFlush();
@@ -279,6 +284,17 @@ static void sendStateToEsp(const FloatState_t state)
         case LINK_ESP_OTA_HOLD:
             gotAck = 1; replied = 1;
             limit_ms = elapsed_ms + ESP_OTA_TIMEOUT_MS;
+            break;
+        case LINK_ESP_CH32_UPDATE:
+            // ESP đã tải xong ch32.bin: chuyển sang updater, giữ nguồn ESP. Chip chưa nạp updater (không có magic) thì bỏ qua,
+            // ESP không thấy READY sẽ trả 0xA2. Updater luôn reset khi xong nên không quay lại đây
+            if (*(volatile const uint32_t*)CH32_BOOT_MAGIC_ADDR == CH32_BOOT_UPDATER_MAGIC)
+            {
+                printf("-> [LOG]: Chuyen sang updater\r\n");
+                linkTxFlush();
+                __disable_irq();
+                ((void (*)(void))CH32_BOOT_UPDATE_ENTRY)();
+            }
             break;
         default: break;
         }

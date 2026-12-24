@@ -12,6 +12,8 @@
 #include <WiFiClientSecureBearSSL.h>
 #include <ESP8266WebServer.h>
 #include <DNSServer.h>
+#include <flash_hal.h>
+#include "ch32_boot_protocol.h"
 
 #ifdef RELEASE_BUILD
 uint32_t g_secretKey = 0; // Nạp từ EEPROM (bản build local đã ghi sẵn), xem loadSecretKey()
@@ -180,30 +182,68 @@ static bool scanAndDiscover()
 // Serial mềm chỉ TX trên GPIO0 -> PA2 của CH32. Idle HIGH nên không làm ESP vào chế độ nạp lúc boot
 static SoftwareSerial linkTx(-1, PIN_MCU_ACK);
 
+// waitFrameFromCh32() trả giá trị này khi CH32 đang ở updater (READY, payload ở bootReady) thay vì khung trạng thái
+#define FRAME_UPDATER_READY 0xFF
+static uint8_t bootReady[CH32_BOOT_LEN_READY]; // [proto][lý do][phiên bản app lo][hi][kích thước trang][số trang]
+
+static bool isLinkFrame(const uint8_t* f, const uint8_t len)
+{
+    return (f[0] == LINK_CH_FLOAT_EMPTY || f[0] == LINK_CH_FLOAT_FULL || f[0] == LINK_CH_MODE_LOGS) &&
+        f[1] == LINK_CH_LOGS && f[len - 1] == link_xor(f, len - 1);
+}
+
+static void takeLinkFrame(const uint8_t* f, const uint8_t len)
+{
+    myData.log_valid = 1;
+    myData.log_wake = f[2] | (f[3] << 8);
+    myData.log_noack = f[4] | (f[5] << 8);
+    myData.log_fail = f[6] | (f[7] << 8);
+    myData.log_float = f[8] | (f[9] << 8);
+    myData.log_last = f[10];
+    myData.ch32_ver = len == LINK_FRAME_LEN ? f[11] : 0; // App cũ không gửi phiên bản
+}
+
 // Nhận khung từ CH32 bằng cửa sổ trượt: CH32 lặp khung liên tục nên ESP có thể bắt đầu đọc giữa chừng.
-// Khung hợp lệ khi byte đầu là 0x01/0x02/0x03, byte 2 là 0x04 và xor khớp. Trả byte trạng thái, 0 nếu hết giờ
+// Khung hợp lệ khi byte đầu là 0x01/0x02/0x03, byte 2 là 0x04 và xor khớp. Nhận cả khung kiểu cũ (app CH32 trước bước 7b,
+// thiếu byte phiên bản): thấy khung cũ thì chờ thêm LINK_V1_GRACE_MS, có khung mới thì ưu tiên (12 byte đầu khung mới
+// đôi khi trùng dạng khung cũ). Cùng lúc nghe READY của updater (chế độ cứu).
+// Trả byte trạng thái, FRAME_UPDATER_READY, hoặc 0 nếu hết giờ
 static uint8_t waitFrameFromCh32()
 {
     uint8_t win[LINK_FRAME_LEN] = {0};
+    uint8_t v1[LINK_FRAME_LEN_V1];
+    bool haveV1 = false;
+    unsigned long v1At = 0;
+    ch32_boot_rx_t boot = {};
     const unsigned long start = millis();
-    while (millis() - start < LINK_WAIT_FRAME_MS)
+    while (haveV1 || millis() - start < LINK_WAIT_FRAME_MS)
     {
+        if (haveV1 && millis() - v1At >= LINK_V1_GRACE_MS)
+        {
+            takeLinkFrame(v1, LINK_FRAME_LEN_V1);
+            return v1[0];
+        }
         while (Serial.available())
         {
+            const uint8_t b = Serial.read();
             memmove(win, win + 1, LINK_FRAME_LEN - 1);
-            win[LINK_FRAME_LEN - 1] = Serial.read();
-            if ((win[0] != LINK_CH_FLOAT_EMPTY && win[0] != LINK_CH_FLOAT_FULL && win[0] != LINK_CH_MODE_LOGS) ||
-                win[1] != LINK_CH_LOGS ||
-                win[LINK_FRAME_LEN - 1] != link_xor(win, LINK_FRAME_LEN - 1))
-                continue;
-
-            myData.log_valid = 1;
-            myData.log_wake = win[2] | (win[3] << 8);
-            myData.log_noack = win[4] | (win[5] << 8);
-            myData.log_fail = win[6] | (win[7] << 8);
-            myData.log_float = win[8] | (win[9] << 8);
-            myData.log_last = win[10];
-            return win[0];
+            win[LINK_FRAME_LEN - 1] = b;
+            if (ch32_boot_rx_feed(&boot, b) == CH32_BOOT_RSP_READY)
+            {
+                memcpy(bootReady, boot.buf + 2, sizeof(bootReady));
+                return FRAME_UPDATER_READY;
+            }
+            if (isLinkFrame(win, LINK_FRAME_LEN))
+            {
+                takeLinkFrame(win, LINK_FRAME_LEN);
+                return win[0];
+            }
+            if (!haveV1 && isLinkFrame(win + 1, LINK_FRAME_LEN_V1))
+            {
+                memcpy(v1, win + 1, sizeof(v1));
+                haveV1 = true;
+                v1At = millis();
+            }
         }
         yield();
         EspClass::wdtFeed();
@@ -262,12 +302,11 @@ static void holdPower()
     EspClass::wdtFeed();
 }
 
-// Tới đây gói trạng thái phao ĐÃ được receiver ACK. Kết nối Wi-Fi của receiver, tải sender.bin từ GitHub.
-// Thành công: ghi flash xong, báo xong để CH32 cắt nguồn, bản mới chạy ở lần thức sau. Lỗi: 0xA2 (CH32 cắt nguồn)
-[[noreturn]] static void runOtaThenShutdown()
+// Kết nối Wi-Fi của receiver (SSID/mật khẩu/kênh trong otaInfo). keep() giữ nguồn trong lúc chờ
+static bool connectOtaWifi(void (*keep)())
 {
-    DBG_PRINTF("Dbg: OTA order, SSID=%s CH=%d\n", otaInfo.ssid, otaInfo.channel);
-    holdPower();
+    DBG_PRINTF("Dbg: OTA order %d, SSID=%s CH=%d\n", otaInfo.ota, otaInfo.ssid, otaInfo.channel);
+    keep();
     esp_now_deinit();
     WiFi.mode(WIFI_STA);
     WiFi.begin(otaInfo.ssid, otaInfo.pass, otaInfo.channel);
@@ -275,28 +314,341 @@ static void holdPower()
     const unsigned long start = millis();
     while (WiFi.status() != WL_CONNECTED && millis() - start < SENDER_WIFI_TIMEOUT_MS)
     {
-        holdPower();
+        keep();
         delay(50);
     }
-    if (WiFi.status() != WL_CONNECTED)
-    {
-        DBG_PRINTLN("Dbg: OTA Wi-Fi timeout");
-        finishAndShutdown(LINK_ESP_SEND_FAIL);
-    }
+    DBG_PRINTF("Dbg: OTA Wi-Fi %s\n", WiFi.status() == WL_CONNECTED ? "OK" : "timeout");
+    return WiFi.status() == WL_CONNECTED;
+}
 
-    BearSSL::WiFiClientSecure client;
+static void setupTlsClient(BearSSL::WiFiClientSecure& client)
+{
     client.setInsecure();
     // GitHub không hỗ trợ MFLN: probe thất bại thì dùng bộ đệm RX 16 KB (cần ~20 KB heap trống)
     if (!client.probeMaxFragmentLength("github.com", 443, 1024))
         client.setBufferSizes(16384, 512);
+}
+
+static void wifiOff()
+{
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+}
+
+// Tới đây gói trạng thái phao ĐÃ được receiver ACK. Kết nối Wi-Fi của receiver, tải sender.bin.gz từ GitHub
+// (Updater của core nhận ảnh gzip, kiểm chỗ trống theo kích thước nén, eboot giải nén khi khởi động lại).
+// Thành công: ghi flash xong, báo xong để CH32 cắt nguồn, bản mới chạy ở lần thức sau. Lỗi: 0xA2 (CH32 cắt nguồn)
+[[noreturn]] static void runOtaThenShutdown()
+{
+    if (!connectOtaWifi(holdPower)) finishAndShutdown(LINK_ESP_SEND_FAIL);
+
+    BearSSL::WiFiClientSecure client;
+    setupTlsClient(client);
     holdPower();
 
     ESPhttpUpdate.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
     ESPhttpUpdate.rebootOnUpdate(false); // Tự báo CH32 trước khi tắt, không reboot (CH32 đã ngừng lặp khung nên reboot sẽ báo lỗi)
     ESPhttpUpdate.onProgress([](int, int) { holdPower(); });
-    const t_httpUpdate_return ret = ESPhttpUpdate.update(client, UPDATE_BASE_URL "sender.bin");
+    const t_httpUpdate_return ret = ESPhttpUpdate.update(client, UPDATE_BASE_URL "sender.bin.gz");
     DBG_PRINTF("Dbg: OTA result %d\n", ret);
     finishAndShutdown(ret == HTTP_UPDATE_OK ? LINK_ESP_DONE : LINK_ESP_SEND_FAIL);
+}
+
+// ---------- Cập nhật CH32 (docs/ch32-updater.md, include/ch32_boot_protocol.h) ----------
+// Vùng lưu ch32.bin trong flash ESP (sender không có FS). eagle.flash.1m.ld: sketch từ 0x00000, FS rỗng tại 0xFB000,
+// EEPROM 0xFB000-0xFBFFF, RF cal 0xFC000, cấu hình Wi-Fi SDK 0xFD000-0xFFFFF. Lấy 4 sector ngay dưới FS_start:
+//   0xF7000-0xFAFFF: ảnh (tối đa 14272 B) từ 0xF7000, bản ghi Ch32ImageRecord 16 B ở 0xFAFF0 (cuối vùng)
+// Địa chỉ tính lúc chạy từ ký hiệu linker _FS_start, và kiểm không đè sketch đang chạy (ESP.getSketchSize()).
+// OTA sender ghi bản tạm sát dưới FS_start nên sẽ đè vùng này: bản ghi hỏng = không có ảnh, lần sau tải lại.
+struct Ch32ImageRecord
+{
+    uint32_t magic; // CH32_STORE_MAGIC
+    uint32_t len;
+    uint32_t crc;   // CRC32 (zlib) của len byte ảnh
+    uint32_t version;
+};
+#define CH32_STORE_MAGIC   0x49323343UL // "C32I"
+#define CH32_STORE_SECTORS 4
+static_assert(CH32_APP_MAX_SIZE + sizeof(Ch32ImageRecord) <= CH32_STORE_SECTORS * SPI_FLASH_SEC_SIZE, "vùng lưu ch32.bin chật");
+
+static uint32_t ch32StoreEnd() { return FS_start - 0x40200000UL; }
+static uint32_t ch32StoreBase() { return ch32StoreEnd() - CH32_STORE_SECTORS * SPI_FLASH_SEC_SIZE; }
+static uint32_t ch32RecordAddr() { return ch32StoreEnd() - sizeof(Ch32ImageRecord); }
+
+static bool ch32StoreUsable()
+{
+    const uint32_t sketchEnd = (EspClass::getSketchSize() + SPI_FLASH_SEC_SIZE - 1) & ~(SPI_FLASH_SEC_SIZE - 1);
+    return ch32StoreBase() >= sketchEnd && ch32StoreBase() % SPI_FLASH_SEC_SIZE == 0;
+}
+
+// Đọc lại ảnh trên flash: độ dài trong vùng app, magic APPH + phiên bản ở đầu ảnh (0 = không kiểm), tính CRC32
+static bool ch32CheckStored(const uint32_t len, const uint32_t expectVer, uint32_t* crcOut, uint32_t* verOut)
+{
+    if (len <= CH32_APP_HEADER_OFFSET + sizeof(ch32_app_header_t) || len > CH32_APP_MAX_SIZE) return false;
+    ch32_app_header_t h;
+    if (!EspClass::flashRead(ch32StoreBase() + CH32_APP_HEADER_OFFSET, reinterpret_cast<uint32_t*>(&h), sizeof(h)))
+        return false;
+    if (h.magic != CH32_APP_MAGIC || (expectVer && h.version != expectVer)) return false;
+
+    uint32_t crc = 0xFFFFFFFFUL;
+    uint32_t buf[64];
+    for (uint32_t off = 0; off < len; off += sizeof(buf))
+    {
+        const uint32_t n = min<uint32_t>(sizeof(buf), len - off);
+        if (!EspClass::flashRead(ch32StoreBase() + off, buf, sizeof(buf))) return false;
+        crc = ch32_crc32_update(crc, reinterpret_cast<const uint8_t*>(buf), n);
+    }
+    *crcOut = ~crc;
+    *verOut = h.version;
+    return true;
+}
+
+// Ảnh đã lưu còn dùng được (bản ghi đúng và CRC trên flash khớp)
+static bool ch32LoadRecord(Ch32ImageRecord& r)
+{
+    if (!ch32StoreUsable() || !EspClass::flashRead(ch32RecordAddr(), reinterpret_cast<uint32_t*>(&r), sizeof(r)))
+        return false;
+    uint32_t crc, ver;
+    return r.magic == CH32_STORE_MAGIC && ch32CheckStored(r.len, r.version, &crc, &ver) && crc == r.crc;
+}
+
+// Ảnh bị updater từ chối (sai CRC/thiếu đầu ảnh): xóa magic bản ghi (ghi 0, không cần xóa sector) để lần sau tải lại
+static void ch32DropRecord()
+{
+    const uint32_t zero = 0;
+    EspClass::flashWrite(ch32RecordAddr(), &zero, sizeof(zero));
+}
+
+// Wi-Fi đã kết nối. Tải UPDATE_BASE_URL "ch32.bin" thẳng vào vùng lưu, kiểm rồi ghi bản ghi. keep() giữ nguồn
+static bool ch32Download(const uint8_t expectVer, void (*keep)(), Ch32ImageRecord& r)
+{
+    if (!ch32StoreUsable()) return false;
+    for (uint32_t i = 0; i < CH32_STORE_SECTORS; i++)
+    {
+        if (!EspClass::flashEraseSector(ch32StoreBase() / SPI_FLASH_SEC_SIZE + i)) return false;
+        keep();
+    }
+
+    BearSSL::WiFiClientSecure client;
+    setupTlsClient(client);
+    keep();
+    HTTPClient http;
+    http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+    http.setTimeout(CH32_DL_STALL_MS);
+    if (!http.begin(client, UPDATE_BASE_URL "ch32.bin")) return false;
+    const int code = http.GET();
+    keep();
+    const int len = http.getSize();
+    DBG_PRINTF("Dbg: ch32.bin HTTP %d, %d B, heap %u\n", code, len, EspClass::getFreeHeap());
+    if (code != HTTP_CODE_OK || len <= 0 || len > static_cast<int>(CH32_APP_MAX_SIZE))
+    {
+        http.end();
+        return false;
+    }
+
+    // Ghi từng khối 256 B căn 4 byte; khối cuối đệm 0xFF (flash đã xóa cũng là 0xFF)
+    WiFiClient* stream = http.getStreamPtr();
+    uint8_t buf[256] __attribute__((aligned(4)));
+    uint32_t got = 0, fill = 0;
+    unsigned long lastRx = millis();
+    while (got + fill < static_cast<uint32_t>(len) && millis() - lastRx < CH32_DL_STALL_MS)
+    {
+        keep();
+        const size_t want = min<size_t>(sizeof(buf) - fill, len - got - fill);
+        const size_t avail = min<size_t>(want, stream->available());
+        if (avail == 0)
+        {
+            if (!http.connected()) break;
+            delay(1);
+            continue;
+        }
+        const int n = stream->read(buf + fill, avail);
+        if (n <= 0) continue;
+        fill += n;
+        lastRx = millis();
+        if (fill == sizeof(buf) || got + fill == static_cast<uint32_t>(len))
+        {
+            const uint32_t padded = (fill + 3) & ~3U;
+            memset(buf + fill, 0xFF, padded - fill);
+            if (!EspClass::flashWrite(ch32StoreBase() + got, reinterpret_cast<uint32_t*>(buf), padded)) break;
+            got += fill;
+            fill = 0;
+        }
+    }
+    http.end();
+    if (got != static_cast<uint32_t>(len)) return false;
+
+    r.magic = CH32_STORE_MAGIC;
+    r.len = len;
+    if (!ch32CheckStored(r.len, expectVer, &r.crc, &r.version)) return false;
+    DBG_PRINTF("Dbg: ch32.bin OK v%u, CRC %08X\n", r.version, r.crc);
+    return EspClass::flashWrite(ch32RecordAddr(), reinterpret_cast<uint32_t*>(&r), sizeof(r));
+}
+
+static uint8_t bootLastNak = 0; // Mã lỗi NAK gần nhất của updater
+
+static void bootSend(const uint8_t cmd, const uint8_t* payload, const uint8_t len)
+{
+    uint8_t f[CH32_BOOT_FRAME_OVERHEAD + CH32_BOOT_LEN_PAGE];
+    const uint32_t n = ch32_boot_frame(f, CH32_BOOT_SOF_REQ, cmd, payload, len);
+    linkTx.write(f, n); // Gửi liền một lượt: updater chỉ chịu hở <= 5 ms giữa 2 byte
+}
+
+// Chờ một khung từ updater tối đa timeoutMs. Trả mã khung (0 nếu hết giờ), payload chép vào pl (6 B)
+static uint8_t bootRecv(uint8_t* pl, const uint32_t timeoutMs)
+{
+    ch32_boot_rx_t rx = {};
+    const unsigned long start = millis();
+    while (millis() - start < timeoutMs)
+    {
+        while (Serial.available())
+        {
+            const uint8_t code = ch32_boot_rx_feed(&rx, Serial.read());
+            if (code)
+            {
+                memcpy(pl, rx.buf + 2, CH32_BOOT_LEN_READY);
+                return code;
+            }
+        }
+        yield();
+        EspClass::wdtFeed();
+    }
+    return 0;
+}
+
+// Gửi lệnh rồi chờ trả lời: PING -> READY, còn lại -> ACK(cmd, arg). Hết giờ hoặc NAK FRAME/FLASH thì gửi lại;
+// NAK khác (RANGE, STATE, CRC, IMAGE...) gửi lại vô ích -> trả false ngay
+static bool bootTransact(const uint8_t cmd, const uint8_t* payload, const uint8_t len, const uint8_t arg)
+{
+    for (uint8_t t = 0; t < CH32_BOOT_RETRIES; t++)
+    {
+        while (Serial.available()) Serial.read(); // Bỏ READY tự phát/trả lời cũ
+        bootSend(cmd, payload, len);
+        const unsigned long start = millis();
+        for (unsigned long used = 0; used < CH32_BOOT_ESP_REPLY_TIMEOUT_MS; used = millis() - start)
+        {
+            uint8_t pl[CH32_BOOT_LEN_READY];
+            const uint8_t code = bootRecv(pl, CH32_BOOT_ESP_REPLY_TIMEOUT_MS - used);
+            if (code == 0) break;
+            if (cmd == CH32_BOOT_CMD_PING && code == CH32_BOOT_RSP_READY) return true;
+            if (code == CH32_BOOT_RSP_ACK && pl[0] == cmd && pl[1] == arg) return true;
+            if (code == CH32_BOOT_RSP_NAK)
+            {
+                bootLastNak = pl[1];
+                DBG_PRINTF("Dbg: NAK cmd %02X err %d\n", cmd, pl[1]);
+                if (pl[1] != CH32_BOOT_ERR_FRAME && pl[1] != CH32_BOOT_ERR_FLASH) return false;
+                break;
+            }
+            // READY tự phát (updater chưa thấy khung nào) hoặc trả lời lệch: đọc tiếp
+        }
+    }
+    return false;
+}
+
+// Đã vào updater: PING -> START -> PAGE 0..N-1 (chờ ACK từng trang) -> END. Lỗi giữa chừng thì làm lại từ START
+static bool ch32Flash(const Ch32ImageRecord& r)
+{
+    const uint32_t pages = ch32_boot_page_count(r.len);
+    for (uint8_t attempt = 0; attempt < CH32_FLASH_ATTEMPTS; attempt++)
+    {
+        bootLastNak = 0;
+        uint8_t pl[CH32_BOOT_LEN_PAGE];
+        if (!bootTransact(CH32_BOOT_CMD_PING, nullptr, 0, 0)) continue;
+        ch32_put_u32le(pl, r.len);
+        if (!bootTransact(CH32_BOOT_CMD_START, pl, CH32_BOOT_LEN_START, 0)) continue;
+
+        uint32_t i = 0;
+        for (; i < pages; i++)
+        {
+            uint32_t page[CH32_PAGE_SIZE / 4];
+            if (!EspClass::flashRead(ch32StoreBase() + i * CH32_PAGE_SIZE, page, sizeof(page))) break;
+            ch32_boot_page_payload(pl, i, reinterpret_cast<const uint8_t*>(page), r.len);
+            if (!bootTransact(CH32_BOOT_CMD_PAGE, pl, CH32_BOOT_LEN_PAGE, static_cast<uint8_t>(i))) break;
+        }
+        if (i < pages) continue;
+
+        ch32_put_u32le(pl, r.len);
+        ch32_put_u32le(pl + 4, r.crc);
+        if (bootTransact(CH32_BOOT_CMD_END, pl, CH32_BOOT_LEN_END, 0)) return true;
+    }
+    if (bootLastNak == CH32_BOOT_ERR_CRC || bootLastNak == CH32_BOOT_ERR_IMAGE || bootLastNak == CH32_BOOT_ERR_RANGE)
+        ch32DropRecord();
+    return false;
+}
+
+// Đang ở updater: xong (END đã ACK) hoặc đã gửi EXIT thì updater tự tắt nguồn ESP. Chờ tới lúc đó
+[[noreturn]] static void waitUpdaterPowerOff(const bool done)
+{
+    DBG_PRINTF("Dbg: CH32 update %s\n", done ? "DONE" : "FAILED -> EXIT");
+    if (!done) bootTransact(CH32_BOOT_CMD_EXIT, nullptr, 0, 0);
+    while (true)
+    {
+        delay(10);
+        EspClass::wdtFeed();
+    }
+}
+
+// Chế độ cứu: PING giữ updater (bỏ phiên sau 30 s không có khung) trong lúc làm việc khác. Không chờ trả lời
+static void bootKeepAlive()
+{
+    static unsigned long last = 0;
+    if (last == 0 || millis() - last >= CH32_RESCUE_PING_MS)
+    {
+        bootSend(CH32_BOOT_CMD_PING, nullptr, 0);
+        last = millis() | 1;
+    }
+    EspClass::wdtFeed();
+}
+
+// Receiver ra lệnh OTA_CH32 (gói trạng thái đã ACK, app CH32 đang chờ). Tải ch32.bin, kiểm xong tắt Wi-Fi,
+// gửi 0xA4 cho app chuyển sang updater rồi nạp. Không tải được hoặc app không vào updater: 0xA2 như OTA lỗi
+[[noreturn]] static void runCh32UpdateThenShutdown()
+{
+    Ch32ImageRecord r;
+    const bool ok = connectOtaWifi(holdPower) && ch32Download(otaInfo.ch32_ver, holdPower, r);
+    wifiOff();
+    if (!ok) finishAndShutdown(LINK_ESP_SEND_FAIL);
+
+    bool entered = false;
+    for (uint8_t i = 0; i < CH32_ENTER_TRIES && !entered; i++)
+    {
+        holdPower();
+        while (Serial.available()) Serial.read();
+        linkTx.write(LINK_ESP_CH32_UPDATE);
+        uint8_t pl[CH32_BOOT_LEN_READY];
+        entered = bootRecv(pl, CH32_ENTER_WAIT_MS) == CH32_BOOT_RSP_READY;
+    }
+    if (!entered) finishAndShutdown(LINK_ESP_SEND_FAIL); // CH32 chưa có updater (nạp ch32_full.bin bằng SWIO)
+    waitUpdaterPowerOff(ch32Flash(r));
+}
+
+static bool sendToReceiver();
+
+// Khởi động mà CH32 đang ở updater (bootReady). Lý do "cứu" = app hỏng/cập nhật dở: nạp ảnh đã lưu nếu còn hợp lệ,
+// không thì xin receiver lệnh OTA_CH32 (gói có MSG_FLAG_CH32_RESCUE, không đổi bơm) rồi tải qua Wi-Fi.
+// Mọi bước chậm đều PING <= CH32_RESCUE_PING_MS một lần. Không có gì để nạp thì EXIT (updater ngủ ~30 phút rồi thử lại)
+[[noreturn]] static void runCh32Rescue()
+{
+    const uint16_t appVer = bootReady[2] | (bootReady[3] << 8);
+    DBG_PRINTF("Dbg: Updater READY reason %d, app v%d\n", bootReady[1], appVer);
+    bootTransact(CH32_BOOT_CMD_PING, nullptr, 0, 0); // Liên lạc ngay: updater thôi gửi READY, tính giờ 30 s
+    bootKeepAlive();
+
+    Ch32ImageRecord r;
+    if (!ch32LoadRecord(r))
+    {
+        if (bootReady[1] != CH32_BOOT_REASON_RESCUE) waitUpdaterPowerOff(false);
+        myData.flags = MSG_FLAG_CH32_RESCUE;
+        myData.status = PUMP_OFF; // Receiver bỏ qua khi có cờ cứu
+        myData.ch32_ver = appVer == CH32_BOOT_APP_VERSION_UNKNOWN ? 0 : appVer;
+        otaOrdered = false;
+        const bool ordered = sendToReceiver() && otaOrdered && otaInfo.ota == OTA_CH32;
+        bootKeepAlive();
+        const bool ok = ordered && connectOtaWifi(bootKeepAlive) && ch32Download(otaInfo.ch32_ver, bootKeepAlive, r);
+        wifiOff();
+        if (!ok) waitUpdaterPowerOff(false);
+    }
+    waitUpdaterPowerOff(ch32Flash(r));
 }
 
 // ---------- Chế độ logs: softAP Phao-Logs-XXXX, trang chỉ đọc ----------
@@ -326,9 +678,9 @@ static void handleLogsJson()
     char buf[200];
     snprintf(buf, sizeof(buf),
              "{\"wake\":%u,\"noack\":%u,\"fail\":%u,\"float_err\":%u,\"last_wake\":%u,"
-             "\"vcc_mv\":%u,\"fw\":%u,\"remain_s\":%lu}",
+             "\"vcc_mv\":%u,\"fw\":%u,\"ch32\":%u,\"remain_s\":%lu}",
              myData.log_wake, myData.log_noack, myData.log_fail, myData.log_float, myData.log_last,
-             myData.vcc_mv, FW_VERSION_SENDER, logsRemainS());
+             myData.vcc_mv, FW_VERSION_SENDER, myData.ch32_ver, logsRemainS());
     logsServer->send(200, "application/json", buf);
 }
 
@@ -349,12 +701,12 @@ static void handleLogsRoot()
              "<tr><td>Lỗi phao (cả 2 cùng đóng)</td><td>%u</td></tr>"
              "<tr><td>Lý do thức gần nhất</td><td>%s</td></tr>"
              "<tr><td>VCC</td><td>%u mV</td></tr>"
-             "<tr><td>Phiên bản sender</td><td>%u</td></tr>"
+             "<tr><td>Phiên bản sender / CH32</td><td>%u / %u</td></tr>"
              "<tr><td>Thời gian còn lại</td><td>%lu s</td></tr></table>"
              "<form action=\"/exit\"><button>Thoát</button></form>"
              "<p><a href=\"/json\">JSON</a></p></body></html>",
              myData.log_wake, myData.log_noack, myData.log_fail, myData.log_float, wakeReasonText(myData.log_last),
-             myData.vcc_mv, FW_VERSION_SENDER, logsRemainS());
+             myData.vcc_mv, FW_VERSION_SENDER, myData.ch32_ver, logsRemainS());
     logsServer->send(200, "text/html; charset=utf-8", buf);
 }
 
@@ -416,11 +768,94 @@ static void handleLogsExit()
     finishAndShutdown(LINK_ESP_DONE);
 }
 
-// Gói trạng thái đã được ACK: có lệnh OTA thì cập nhật, không thì báo xong
+// Gói trạng thái đã được ACK: có lệnh OTA thì cập nhật (sender hoặc CH32), không thì báo xong
 [[noreturn]] static void onStatusAcked()
 {
+    if (otaOrdered && otaInfo.ota == OTA_CH32) runCh32UpdateThenShutdown();
     if (otaOrdered) runOtaThenShutdown();
     finishAndShutdown(LINK_ESP_DONE);
+}
+
+// Gửi myData tới receiver: thử nhanh trên kênh đã lưu, không được thì quét kênh. true khi đã được ACK
+// (OnDataRecv điền otaOrdered/otaInfo nếu ACK kèm lệnh OTA)
+static bool sendToReceiver()
+{
+    // ---------- 1. QUICK SEND ----------
+    if (loadConfigFromEEPROM())
+    {
+        DBG_PRINTF("Dbg: Quick send on CH %d...\n", sysConfig.channel);
+        wifi_set_channel(sysConfig.channel);
+        delay(CHANNEL_SETTLE_DELAY_MS);
+
+        if (addPeerWithRetry(sysConfig.mac, sysConfig.channel))
+        {
+            for (uint8_t retry = 0; retry < QUICK_SEND_RETRIES; retry++)
+            {
+                DBG_PRINTF("Dbg: Quick retry %d/%d\n", retry + 1, QUICK_SEND_RETRIES);
+                deliverySuccess = false;
+                esp_now_send(sysConfig.mac, reinterpret_cast<uint8_t*>(&myData), sizeof(myData));
+                DBG_PRINTLN("Dbg: esp_now_send called");
+
+                const unsigned long start = millis();
+                while (millis() - start < ACK_TIMEOUT_MS)
+                {
+                    if (deliverySuccess)
+                    {
+                        DBG_PRINTLN("Dbg: Quick send SUCCESS! ACK received.");
+                        return true;
+                    }
+                    yield();
+                    EspClass::wdtFeed();
+                }
+                DBG_PRINTF("Dbg: Quick retry %d - no ACK\n", retry + 1);
+                delay(RETRY_DELAY_MS);
+            }
+        }
+        DBG_PRINTLN("Dbg: Quick send FAILED (no ACK or peer error).");
+    }
+
+    // ---------- 2. SCAN & DATA SEND ----------
+    if (!deliverySuccess)
+    {
+        if (scanAndDiscover())
+        {
+            DBG_PRINTLN("Dbg: Found receiver, sending DATA_SEND...");
+            myData.msg_type = DATA_SEND;
+            wifi_set_channel(sysConfig.channel);
+            delay(CHANNEL_SETTLE_DELAY_MS);
+
+            if (addPeerWithRetry(sysConfig.mac, sysConfig.channel))
+            {
+                for (uint8_t retry = 0; retry < DATA_SEND_RETRIES; retry++)
+                {
+                    DBG_PRINTF("Dbg: Data retry %d/%d\n", retry + 1, DATA_SEND_RETRIES);
+                    deliverySuccess = false;
+                    esp_now_send(sysConfig.mac, reinterpret_cast<uint8_t*>(&myData), sizeof(myData));
+                    DBG_PRINTLN("Dbg: esp_now_send called");
+
+                    const unsigned long start = millis();
+                    while (millis() - start < ACK_TIMEOUT_MS)
+                    {
+                        if (deliverySuccess)
+                        {
+                            DBG_PRINTLN("Dbg: DATA_SEND after scan SUCCESS!");
+                            return true;
+                        }
+                        yield();
+                    }
+                    DBG_PRINTF("Dbg: Data retry %d - no ACK\n", retry + 1);
+                    delay(RETRY_DELAY_MS);
+                }
+                DBG_PRINTLN("Dbg: DATA_SEND after scan FAILED (no ACK).");
+            }
+        }
+        else
+        {
+            DBG_PRINTLN("Dbg: Scan failed, receiver likely OFF.");
+        }
+    }
+
+    return false;
 }
 
 // Nạp mã chung SECRET_KEY khi RELEASE_BUILD; build local thì ghi mã vào EEPROM để bản release (OTA) dùng lại
@@ -492,86 +927,13 @@ void setup()
         DBG_PRINTLN("Dbg: No frame from CH32.");
         finishAndShutdown(LINK_ESP_SEND_FAIL);
     }
+    if (frameState == FRAME_UPDATER_READY) runCh32Rescue(); // CH32 đang ở updater, không có khung trạng thái
     ackGotFrame();
     if (frameState == LINK_CH_MODE_LOGS) runLogsApThenShutdown();
     myData.status = frameState == LINK_CH_FLOAT_EMPTY ? PUMP_ON : PUMP_OFF;
     DBG_PRINTF("Dbg: Status to send: %s\n", myData.status == PUMP_ON ? "ON" : "OFF");
 
-    // ---------- 1. QUICK SEND ----------
-    if (loadConfigFromEEPROM())
-    {
-        DBG_PRINTF("Dbg: Quick send on CH %d...\n", sysConfig.channel);
-        wifi_set_channel(sysConfig.channel);
-        delay(CHANNEL_SETTLE_DELAY_MS);
-
-        if (addPeerWithRetry(sysConfig.mac, sysConfig.channel))
-        {
-            for (uint8_t retry = 0; retry < QUICK_SEND_RETRIES; retry++)
-            {
-                DBG_PRINTF("Dbg: Quick retry %d/%d\n", retry + 1, QUICK_SEND_RETRIES);
-                deliverySuccess = false;
-                esp_now_send(sysConfig.mac, reinterpret_cast<uint8_t*>(&myData), sizeof(myData));
-                DBG_PRINTLN("Dbg: esp_now_send called");
-
-                const unsigned long start = millis();
-                while (millis() - start < ACK_TIMEOUT_MS)
-                {
-                    if (deliverySuccess)
-                    {
-                        DBG_PRINTLN("Dbg: Quick send SUCCESS! ACK received.");
-                        onStatusAcked();
-                    }
-                    yield();
-                    EspClass::wdtFeed();
-                }
-                DBG_PRINTF("Dbg: Quick retry %d - no ACK\n", retry + 1);
-                delay(RETRY_DELAY_MS);
-            }
-        }
-        DBG_PRINTLN("Dbg: Quick send FAILED (no ACK or peer error).");
-    }
-
-    // ---------- 2. SCAN & DATA SEND ----------
-    if (!deliverySuccess)
-    {
-        if (scanAndDiscover())
-        {
-            DBG_PRINTLN("Dbg: Found receiver, sending DATA_SEND...");
-            myData.msg_type = DATA_SEND;
-            wifi_set_channel(sysConfig.channel);
-            delay(CHANNEL_SETTLE_DELAY_MS);
-
-            if (addPeerWithRetry(sysConfig.mac, sysConfig.channel))
-            {
-                for (uint8_t retry = 0; retry < DATA_SEND_RETRIES; retry++)
-                {
-                    DBG_PRINTF("Dbg: Data retry %d/%d\n", retry + 1, DATA_SEND_RETRIES);
-                    deliverySuccess = false;
-                    esp_now_send(sysConfig.mac, reinterpret_cast<uint8_t*>(&myData), sizeof(myData));
-                    DBG_PRINTLN("Dbg: esp_now_send called");
-
-                    const unsigned long start = millis();
-                    while (millis() - start < ACK_TIMEOUT_MS)
-                    {
-                        if (deliverySuccess)
-                        {
-                            DBG_PRINTLN("Dbg: DATA_SEND after scan SUCCESS!");
-                            onStatusAcked();
-                        }
-                        yield();
-                    }
-                    DBG_PRINTF("Dbg: Data retry %d - no ACK\n", retry + 1);
-                    delay(RETRY_DELAY_MS);
-                }
-                DBG_PRINTLN("Dbg: DATA_SEND after scan FAILED (no ACK).");
-            }
-        }
-        else
-        {
-            DBG_PRINTLN("Dbg: Scan failed, receiver likely OFF.");
-        }
-    }
-
+    if (sendToReceiver()) onStatusAcked();
     DBG_PRINTLN("Dbg: All attempts failed. Shutting down.");
     finishAndShutdown(LINK_ESP_SEND_FAIL);
 }

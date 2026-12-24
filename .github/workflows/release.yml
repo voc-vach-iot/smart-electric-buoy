@@ -50,18 +50,25 @@ jobs:
           ver() { grep -E "^#define FW_VERSION_$1\b" include/fw_version.h | awk '{print $3}'; }
           cp .pio/build/esp01s_receiver_uart/firmware.bin out/receiver.bin
           cp .pio/build/esp01s_sender_uart/firmware.bin out/sender.bin
+          # Bản nén cho OTA ESP (receiver/sender tải .gz, core ESP8266 tự giải nén khi khởi động). Giữ .bin cho người nạp tay.
+          # ch32.bin KHÔNG nén: sender nạp thẳng ảnh thô vào CH32. -n: không ghi tên/giờ để file ổn định
+          gzip -9 -n -c out/receiver.bin > out/receiver.bin.gz
+          gzip -9 -n -c out/sender.bin > out/sender.bin.gz
           # ch32.bin: ảnh app (link ở 0x0800) cho OTA qua sender -> updater
           cp .pio/build/ch32v003_power_manager/firmware.bin out/ch32.bin
           # ch32_full.bin: updater + app (16 KB) cho người nạp SWIO lần đầu: minichlink -w ch32_full.bin flash -b
           python tools/ch32_combine.py .pio/build/ch32v003_updater/firmware.bin out/ch32.bin out/ch32_full.bin
           echo "{\"receiver\":$(ver RECEIVER),\"sender\":$(ver SENDER),\"ch32\":$(ver CH32)}" > out/version.json
           cat out/version.json
+          ls -l out
       - name: Đăng release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             out/receiver.bin
+            out/receiver.bin.gz
             out/sender.bin
+            out/sender.bin.gz
             out/ch32.bin
             out/ch32_full.bin
             out/version.json
