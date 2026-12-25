@@ -148,7 +148,7 @@ Hai điểm trong firmware CH32 để giữ dòng ngủ thấp:
 | V7 | Integer | app -> thiết bị | mV ứng với 100% pin (2600-3300, lớn hơn V6) |
 | V8 | String | thiết bị -> app | Lịch sử các lượt bơm (tối đa 30); chỉ đọc lại một lần sau khi có điện |
 | V9 | String | thiết bị -> app | Bộ đếm log của phao: `wake=N,noack=N,fail=N,float=N,last=can\|day\|logs\|boot\|?` |
-| V10 | String | thiết bị -> app | Phiên bản firmware 3 phần, dạng `rx 2 / tx 2 / ch32 1` (receiver / sender / CH32; `?` khi chưa biết, vd CH32 chạy firmware cũ chưa báo phiên bản). Receiver khôi phục số sender, CH32 từ giá trị cũ trên server sau khi mất điện |
+| V10 | String | thiết bị -> app | Phiên bản firmware 3 phần, dạng `Receiver v3 | Sender v3 | CH32 v2 (*v3)` (`?` khi chưa biết, vd CH32 chạy firmware cũ chưa báo phiên bản). `(*vN)`: release có vN, chưa ra lệnh (VCC thấp, đang cooldown, hoặc chưa có tin phao); `(⬆vN)`: đã ra lệnh OTA (hoặc receiver đang tự cập nhật), chờ tin phao kế tiếp. Lên bản xong thì dấu mất và V3 ghi "✅ ... đã lên vN". Receiver khôi phục số sender, CH32 từ giá trị cũ trên server sau khi mất điện |
 | V11 | Integer 0/1 | app -> thiết bị | Nút "Kiểm tra cập nhật" (nhấn = 1, receiver tự đặt về 0) |
 
 Tên datastream gợi ý cho các chân mới: V9 `buoy_logs` (String), V10 `fw_versions` (String), V11 `ota_check` (Integer, 0..1, mặc định 0).
@@ -170,7 +170,7 @@ Tự dựng template Blynk: tạo template, thêm datastream theo bảng trên (
 
 ## OTA qua GitHub Releases
 
-Receiver tự kiểm tra `version.json` mỗi 6 giờ (hoặc nhấn nút Blynk V11) và tự nạp `receiver.bin.gz` nếu số `receiver` lớn hơn `FW_VERSION_RECEIVER`. Phiên bản hiện tại hiển thị ở V10 (phần `rx`).
+Receiver tự kiểm tra `version.json` mỗi 6 giờ (hoặc nhấn nút Blynk V11) và tự nạp `receiver.bin.gz` nếu số `receiver` lớn hơn `FW_VERSION_RECEIVER`. Phiên bản hiện tại hiển thị ở V10 (phần `Receiver`).
 
 Phát hành: tăng số trong `include/fw_version.h`, commit, gắn tag `v*` rồi đẩy tag lên GitHub. Workflow `.github/workflows/release.yml` build và đăng `receiver.bin`, `sender.bin` (nạp tay), `receiver.bin.gz`, `sender.bin.gz` (bản `gzip -9` cho OTA: tải nhanh hơn ~28%, core ESP8266 tự giải nén khi khởi động lại), `ch32.bin` (ảnh app CH32, không nén), `ch32_full.bin` (nạp SWIO lần đầu), `version.json`. Bản ESP cũ (v1) vẫn tải `.bin` thường nên giữ cả hai.
 
@@ -188,15 +188,16 @@ Nhập token Blynk (receiver):
 
 > **Lần đầu lên bản có sửa lỗi OTA (0xA5) phải nạp sender bằng USB.** Bản cũ trên mạch báo 0xA1 sau OTA, CH32 cắt nguồn làm mất lệnh chép ảnh của eboot, nên OTA không bao giờ được áp dụng (receiver ra lệnh lại mỗi giờ). Nạp bản release mới nhất để receiver không ra lệnh OTA sender khi CH32 còn app cũ (xem docs/ch32-updater.md, mục rủi ro).
 
-Mỗi lần báo trạng thái, sender gửi kèm `FW_VERSION_SENDER` và VCC đo thô. Nếu `version.json` có bản sender mới hơn và VCC >= `OTA_MIN_VCC_MV` (config.h), receiver trả DATA_ACK kèm lệnh OTA, SSID, mật khẩu và kênh Wi-Fi hiện tại, rồi ghi V3. Sender nối Wi-Fi đó, tải `sender.bin.gz` từ release, trong lúc đó gửi 0xA3 mỗi 20 s để CH32 giữ nguồn; xong gửi 0xA5 rồi tự reset mềm (`ESP.restart()`), lỗi thì 0xA2. Lệnh chép ảnh của eboot (bootloader của core) nằm trong RTC memory, mất nếu cắt nguồn, nên CH32 giữ nguồn: nhận 0xA5 thì bỏ qua mọi byte 45 s (`ESP_REBOOT_QUIET_MS`, đủ cho eboot chép + giải nén cả trường hợp flash chậm), đọc lại phao rồi lặp khung như thường. Bản mới chạy ngay trong cùng lần thức, gửi trạng thái kèm phiên bản mới. Receiver chỉ ra lệnh lại sau tối thiểu 1 giờ. Phiên bản sender hiển thị ở V10 (phần `tx`).
+Mỗi lần báo trạng thái, sender gửi kèm `FW_VERSION_SENDER` và VCC đo thô. Nếu `version.json` có bản sender mới hơn và VCC >= `OTA_MIN_VCC_MV` (config.h), receiver trả DATA_ACK kèm lệnh OTA, SSID, mật khẩu và kênh Wi-Fi hiện tại, rồi ghi V3. Sender nối Wi-Fi đó, tải `sender.bin.gz` từ release, trong lúc đó gửi 0xA3 mỗi 20 s để CH32 giữ nguồn; xong gửi 0xA5 rồi tự reset mềm (`ESP.restart()`), lỗi thì 0xA2. Lệnh chép ảnh của eboot (bootloader của core) nằm trong RTC memory, mất nếu cắt nguồn, nên CH32 giữ nguồn: nhận 0xA5 thì bỏ qua mọi byte 45 s (`ESP_REBOOT_QUIET_MS`, đủ cho eboot chép + giải nén cả trường hợp flash chậm), đọc lại phao rồi lặp khung như thường. Bản mới chạy ngay trong cùng lần thức, gửi trạng thái kèm phiên bản mới. Receiver chỉ ra lệnh lại sau tối thiểu 1 giờ. Phiên bản sender hiển thị ở V10 (phần `Sender`).
 
 ### OTA CH32 (qua sender)
 
-CH32 cần có updater (nạp `ch32_full.bin` bằng SWIO một lần, xem [docs/ch32-updater.md](docs/ch32-updater.md)). App CH32 gửi kèm phiên bản (`FW_VERSION_CH32`) trong khung UART, sender chuyển lên receiver, V10 hiển thị (phần `ch32`).
+CH32 cần có updater (nạp `ch32_full.bin` bằng SWIO một lần, xem [docs/ch32-updater.md](docs/ch32-updater.md)). App CH32 gửi kèm phiên bản (`FW_VERSION_CH32`) trong khung UART, sender chuyển lên receiver, V10 hiển thị (phần `CH32`).
 
 - Sender đã mới nhất mà CH32 cũ hơn số `ch32` trong `version.json`, VCC >= `OTA_MIN_VCC_MV`: receiver ra lệnh nạp CH32 (ghi V3, cũng chờ tối thiểu 1 giờ giữa 2 lệnh, tính riêng với sender). Cần cập nhật cả hai thì sender trước, rồi CH32 ngay trong cùng lần thức (sau khi sender tự khởi động lại; cooldown hai loại tính riêng).
 - Sender nối Wi-Fi, tải `ch32.bin` vào flash của ESP (0xF7000–0xFAFFF), kiểm kích thước, đầu ảnh `APPH`, phiên bản, CRC32, rồi tắt Wi-Fi. Sau đó báo CH32 chuyển sang updater và nạp từng trang 64 B (mỗi trang chờ ACK). Xong CH32 tự reset, tắt ESP; app mới chạy ngay. Nạp mất khoảng 6 s cho ảnh 8 KB (130 trang), cộng thời gian tải.
 - **Chế độ cứu**: nếu mất điện giữa lúc nạp (hoặc app CH32 hỏng), lần cấp nguồn sau updater tự bật ESP và báo "cần firmware". Sender nạp lại ảnh đã lưu trong flash ESP (không cần Wi-Fi); không có ảnh thì xin receiver lệnh tải (gói có cờ cứu, không đổi trạng thái bơm, V3 ghi `🛟 CH32 cần firmware`), tải rồi nạp. Không được thì updater ngủ ~30 phút rồi thử lại.
-- CH32 chạy firmware cũ (chưa có updater) vẫn điều khiển bơm bình thường với sender mới, V10 hiện `ch32 ?`, không được ra lệnh OTA.
+- Sender v4 báo tiến trình qua gói ESP-NOW `OTA_REPORT`, receiver ghi V3: "📥 Sender đã tải ch32.bin vN (B byte), bắt đầu nạp CH32", "📥 Sender đã tải bản vX, đang khởi động lại", các lỗi ❌ (tải, không vào updater, nạp), "🛟 Chế độ cứu: sender nạp lại CH32 vN từ ảnh đã lưu". Nạp xong không báo được (updater cắt nguồn ESP ngay), thấy qua "✅ CH32 đã lên vN". Radio tắt hẳn khi nạp trang vì làm sụt VCC ESP. Chi tiết: [docs/ch32-updater.md](docs/ch32-updater.md).
+- CH32 chạy firmware cũ (chưa có updater) vẫn điều khiển bơm bình thường với sender mới, V10 hiện `CH32 ?`, không được ra lệnh OTA.
 
 Rủi ro đã chấp nhận: SSID và mật khẩu Wi-Fi gửi dạng plaintext qua ESP-NOW unicast, chỉ khi có update. Ai bắt được gói ở thời điểm đó đọc được mật khẩu.

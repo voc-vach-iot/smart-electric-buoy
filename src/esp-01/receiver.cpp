@@ -148,6 +148,7 @@ static volatile bool hasPendingData = false;
 static bool pumpOn = false;
 
 // OTA sender/CH32: phiên bản mới nhất (từ version.json) và mốc lần ra lệnh gần nhất (0 = chưa từng ra lệnh)
+static int latestReceiverVersion = 0;
 static int latestSenderVersion = 0;
 static int latestCh32Version = 0;
 static uint32_t lastSenderOtaOrderMs = 0;
@@ -358,24 +359,87 @@ static void OnDataRecv(uint8_t* mac, uint8_t* incomingData, const uint8_t len)
     hasPendingData = true;
 }
 
-// V10: 3 phiên bản gộp một chuỗi "rx 2 / tx 2 / ch32 1", số chưa biết ghi "?".
-// tx/ch32 lấy từ gói ESP-NOW; sau khi có điện thì khôi phục từ chuỗi cũ trên server (BLYNK_WRITE(VPIN_FW_VERSION)).
+// V10: 3 phiên bản gộp một chuỗi "Receiver v3 | Sender v3 | CH32 v2 (*v3)", số chưa biết ghi "?" (không gắn dấu).
+// Dấu chỉ gắn khi bản đang chạy đã biết và release (version.json) mới hơn: "(*vN)" = có vN, chưa ra lệnh;
+// "(⬆vN)" = đã ra lệnh OTA (gói phao gần nhất) hoặc receiver đang tự cập nhật.
+// Sender/CH32 lấy từ gói ESP-NOW; sau khi có điện thì khôi phục từ chuỗi cũ trên server (BLYNK_WRITE(VPIN_FW_VERSION)).
 static uint16_t senderVer = 0;           // 0 = chưa biết
 static uint8_t ch32Ver = 0;              // 0 = chưa biết (CH32 cũ không báo)
+static bool senderOtaOrdered = false;    // Gói DATA_SEND gần nhất đã được ra lệnh OTA_SENDER
+static bool ch32OtaOrdered = false;      // Gói DATA_SEND gần nhất đã được ra lệnh OTA_CH32
+static bool receiverUpdating = false;    // Receiver đang tự OTA
 static bool versionsPushed = false;      // Đã ghi V10 từ lần kết nối Blynk này chưa
 static unsigned long blynkConnectedMs = 0;
-static char lastVersions[40] = "";
+static char lastVersions[96] = "";
+
+// Một phần của V10: "Sender v3", "Sender v2 (*v3)", "Sender v2 (⬆v3)" hoặc "Sender ?"
+static void formatVersionPart(char* out, size_t n, const char* name, unsigned cur, int latest, bool ordered)
+{
+    if (!cur)
+        snprintf(out, n, "%s ?", name);
+    else if (latest > static_cast<int>(cur))
+        snprintf(out, n, "%s v%u (%sv%d)", name, cur, ordered ? "⬆" : "*", latest);
+    else
+        snprintf(out, n, "%s v%u", name, cur);
+}
 
 static void pushVersions()
 {
-    char tx[8] = "?", c32[8] = "?", buf[sizeof(lastVersions)];
-    if (senderVer) snprintf(tx, sizeof(tx), "%u", senderVer);
-    if (ch32Ver) snprintf(c32, sizeof(c32), "%u", ch32Ver);
-    snprintf(buf, sizeof(buf), "rx %u / tx %s / ch32 %s", static_cast<unsigned>(FW_VERSION), tx, c32);
+    char rx[30], tx[30], c32[30], buf[sizeof(lastVersions)]; // 3 x 29 + 2 x " | " vừa 96
+    formatVersionPart(rx, sizeof(rx), "Receiver", FW_VERSION, latestReceiverVersion, receiverUpdating);
+    formatVersionPart(tx, sizeof(tx), "Sender", senderVer, latestSenderVersion, senderOtaOrdered);
+    formatVersionPart(c32, sizeof(c32), "CH32", ch32Ver, latestCh32Version, ch32OtaOrdered);
+    snprintf(buf, sizeof(buf), "%s | %s | %s", rx, tx, c32);
     if (versionsPushed && strcmp(buf, lastVersions) == 0) return; // Không đổi -> không ghi lại
     Blynk.virtualWrite(VPIN_FW_VERSION, buf);
     strcpy(lastVersions, buf);
     versionsPushed = true;
+}
+
+// Log V11 khi phao báo phiên bản mới hơn bản đã biết trước đó (0 = chưa biết -> không log)
+static void logVersionUps(uint16_t oldSender, uint8_t oldCh32)
+{
+    if (oldSender && senderVer > oldSender)
+        logUpdate("✅ Sender đã lên v" + String(senderVer) + " (từ v" + String(oldSender) + ")");
+    if (oldCh32 && ch32Ver > oldCh32)
+        logUpdate("✅ CH32 đã lên v" + String(ch32Ver) + " (từ v" + String(oldCh32) + ")");
+}
+
+// Log V3 theo gói OTA_REPORT của sender. Chi tiết u16 nằm ở log_wake; mã lạ bỏ qua
+static void logOtaReport(const struct_message& m)
+{
+    if (!Blynk.connected()) return;
+    const uint16_t detail = m.log_wake;
+    const String ver = m.ch32_ver ? " v" + String(m.ch32_ver) : String();
+    switch (m.status)
+    {
+    case OTA_RPT_SENDER_DL_OK:
+        logUpdate("📥 Sender đã tải bản" + (latestSenderVersion > 0 ? " v" + String(latestSenderVersion) : String()) +
+                  ", đang khởi động lại");
+        break;
+    case OTA_RPT_SENDER_DL_FAIL:
+        logUpdate(detail ? "❌ Sender tải bản mới lỗi (mã " + String(static_cast<int16_t>(detail)) + ")"
+                         : String("❌ Sender tải bản mới lỗi (không nối được Wi-Fi)"));
+        break;
+    case OTA_RPT_CH32_DL_OK:
+        logUpdate("📥 Sender đã tải ch32.bin" + ver + " (" + String(detail) + " byte), bắt đầu nạp CH32");
+        break;
+    case OTA_RPT_CH32_DL_FAIL:
+        logUpdate("❌ Sender tải ch32.bin lỗi");
+        break;
+    case OTA_RPT_CH32_NO_UPDATER:
+        logUpdate("❌ CH32 không vào updater (cần nạp ch32_full.bin bằng SWIO)");
+        break;
+    case OTA_RPT_CH32_FLASH_FAIL:
+        logUpdate(detail ? "❌ Nạp CH32" + ver + " lỗi (NAK " + String(detail) + ")"
+                         : "❌ Nạp CH32" + ver + " lỗi (updater không trả lời)");
+        break;
+    case OTA_RPT_RESCUE_FROM_STORE:
+        logUpdate("🛟 Chế độ cứu: sender nạp lại CH32" + ver + " từ ảnh đã lưu");
+        break;
+    default:
+        break;
+    }
 }
 
 // Xử lý gói tin ESP-NOW
@@ -403,9 +467,18 @@ static void handleEspNowData()
         return;
     }
 
+    // ----- OTA_REPORT: sender báo tiến trình OTA (OTA_RPT_* trong config.h). Không ACK, không đụng bơm/V1/V2 -----
+    if (pendingMsg.msg_type == OTA_REPORT)
+    {
+        logOtaReport(pendingMsg);
+        return;
+    }
+
     // ----- 2. DATA_SEND -----
     if (pendingMsg.msg_type == DATA_SEND)
     {
+        const uint16_t oldSenderVer = senderVer;
+        const uint8_t oldCh32Ver = ch32Ver;
         senderVer = pendingMsg.fw_version;
         ch32Ver = pendingMsg.ch32_ver;
 
@@ -436,6 +509,9 @@ static void handleEspNowData()
         else if (canOta && !rescue && !senderOld && ch32Old &&
             (lastCh32OtaOrderMs == 0 || millis() - lastCh32OtaOrderMs >= OTA_RESEND_COOLDOWN_MS))
             otaOrder = OTA_CH32;
+        // Dấu (⬆) trên V10 phản ánh lệnh của gói này; gói kế tiếp báo phiên bản thật
+        senderOtaOrdered = otaOrder == OTA_SENDER;
+        ch32OtaOrdered = otaOrder == OTA_CH32;
 
         if (otaOrder)
         {
@@ -465,6 +541,7 @@ static void handleEspNowData()
             if (WiFi.status() == WL_CONNECTED)
             {
                 pushVersions();
+                logVersionUps(oldSenderVer, oldCh32Ver);
                 logUpdate(otaOrder ? "🛟 CH32 cần firmware (chế độ cứu) -> ra lệnh nạp ch32 v" + String(latestCh32Version) +
                                          " (VCC " + String(pendingMsg.vcc_mv) + " mV)"
                                    : "🛟 CH32 cần firmware nhưng chưa nạp được (VCC " + String(pendingMsg.vcc_mv) +
@@ -500,6 +577,7 @@ static void handleEspNowData()
             Blynk.virtualWrite(V2, battery_percentage);
 
             pushVersions();
+            logVersionUps(oldSenderVer, oldCh32Ver);
             if (reportOnly)
                 logUpdate("🔄 CH32 v" + String(pendingMsg.ch32_ver) + " khởi động (vừa nạp hoặc có điện lại), VCC " +
                           String(pendingMsg.vcc_mv) + " mV");
@@ -669,18 +747,22 @@ static void checkForUpdate()
     if (!json.length()) return;
 
     const int rv = jsonInt(json, "receiver");
+    latestReceiverVersion = max(rv, 0);
     latestSenderVersion = max(jsonInt(json, "sender"), 0);
     latestCh32Version = max(jsonInt(json, "ch32"), 0);
     if (rv <= FW_VERSION)
     {
         // Kèm phiên bản trên release; phao đang chạy bản cũ (đã biết) thì sẽ được ra lệnh ở lần phao báo tin kế tiếp
         const bool phaoOld = (senderVer && latestSenderVersion > senderVer) || (ch32Ver && latestCh32Version > ch32Ver);
-        logUpdate("✔ Receiver đã mới nhất (v" + String(FW_VERSION) + "); release: tx " + String(latestSenderVersion) +
-                  ", ch32 " + String(latestCh32Version) + (phaoOld ? " -> sẽ cập nhật khi phao báo tin" : ""));
+        logUpdate("✔ Receiver đã mới nhất (v" + String(FW_VERSION) + "); release: Sender v" + String(latestSenderVersion) +
+                  ", CH32 v" + String(latestCh32Version) + (phaoOld ? " -> sẽ cập nhật khi phao báo tin" : ""));
+        if (Blynk.connected()) pushVersions(); // Dấu (*) hiện ngay
         return;
     }
 
     logUpdate("⬇ Cập nhật receiver v" + String(FW_VERSION) + " -> v" + String(rv));
+    receiverUpdating = true;
+    if (Blynk.connected()) pushVersions(); // V10 hiện (⬆vN)
     Blynk.run(); // Đẩy log đi trước khi dừng mạng một lúc
     esp_now_unregister_recv_cb();
 
@@ -692,6 +774,8 @@ static void checkForUpdate()
 
     // Thành công thì đã reboot; tới đây là lỗi hoặc không có bản mới
     esp_now_register_recv_cb(OnDataRecv);
+    receiverUpdating = false;
+    if (Blynk.connected()) pushVersions(); // Về (*vN)
     logUpdate(ret == HTTP_UPDATE_NO_UPDATES ? "⚠ Không có bản cập nhật"
                                             : "❌ Cập nhật lỗi: " + ESPhttpUpdate.getLastErrorString());
 }
@@ -831,17 +915,29 @@ BLYNK_WRITE(VPIN_CHECK_UPDATE)
     if (param.asInt() == 1) updateRequested = true;
 }
 
-// V10: chuỗi phiên bản cũ trên server (sync khi kết nối) hoặc app ghi vào. Chỉ đọc "tx N", "ch32 N" để khôi phục
+// V10: chuỗi phiên bản cũ trên server (sync khi kết nối) hoặc app ghi vào. Chỉ đọc phiên bản Sender/CH32 để khôi phục
 // khi RAM chưa biết, rồi ghi lại chuỗi hiện tại (pushVersions bỏ qua nếu không đổi -> không lặp ghi).
+// Đọc được định dạng mới "Receiver v3 | Sender v3 | CH32 v2 (*v3)" (số trong ngoặc bỏ qua) lẫn cũ "rx 2 / tx 2 / ch32 1".
 // Chịu được chuỗi rỗng, số cũ kiểu "1" (chỉ rx) và "?".
+static unsigned parseVersionAfter(const char* s, const char* tag)
+{
+    const char* p = s ? strstr(s, tag) : nullptr;
+    if (!p) return 0;
+    p += strlen(tag);
+    if (*p == 'v') p++; // Định dạng mới "Sender v3"; số ngay sau tên nên không lấy nhầm số trong "(*v3)"
+    unsigned v;
+    return sscanf(p, "%u", &v) == 1 ? v : 0;
+}
+
 BLYNK_WRITE(VPIN_FW_VERSION)
 {
     const char* s = param.asStr();
-    unsigned v;
-    const char* p = s ? strstr(s, "tx ") : nullptr;
-    if (p && !senderVer && sscanf(p + 3, "%u", &v) == 1 && v > 0 && v <= 0xFFFF) senderVer = v;
-    p = s ? strstr(s, "ch32 ") : nullptr;
-    if (p && !ch32Ver && sscanf(p + 5, "%u", &v) == 1 && v > 0 && v <= 0xFF) ch32Ver = v;
+    unsigned v = parseVersionAfter(s, "Sender ");
+    if (!v) v = parseVersionAfter(s, "tx ");
+    if (!senderVer && v > 0 && v <= 0xFFFF) senderVer = v;
+    v = parseVersionAfter(s, "CH32 ");
+    if (!v) v = parseVersionAfter(s, "ch32 ");
+    if (!ch32Ver && v > 0 && v <= 0xFF) ch32Ver = v;
     pushVersions();
 }
 

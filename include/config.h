@@ -29,7 +29,8 @@ enum MessageType
     DISCOVERY_REQ,
     DISCOVERY_ACK,
     DATA_SEND, // Sender gửi trạng thái phao
-    DATA_ACK // Receiver báo: "Đã nhận và thực thi"
+    DATA_ACK, // Receiver báo: "Đã nhận và thực thi"
+    OTA_REPORT // Sender báo tiến trình OTA (OTA_RPT_*). Cuối enum để receiver cũ bỏ qua. Không ACK
 };
 
 enum BuoyStatus
@@ -77,6 +78,20 @@ typedef struct ota_message
     char pass[65];
     uint8_t ch32_ver;   // OTA_CH32: phiên bản ch32.bin trên release (sender kiểm đầu ảnh), 0 = không kiểm. Nằm trong byte đệm cũ
 } ota_message;
+
+// Gói OTA_REPORT dùng lại struct_message (24 B), sender gửi unicast tới receiver, không chờ ACK:
+//   status     = mã giai đoạn OTA_RPT_*
+//   fw_version = FW_VERSION_SENDER, vcc_mv = VCC (mV), battery_voltage như gói thường
+//   ch32_ver   = phiên bản ảnh ch32.bin liên quan (0 = không có)
+//   log_wake   = chi tiết u16 (xem từng mã); các trường log khác = 0
+#define OTA_RPT_SENDER_DL_OK      1 // Đã tải + ghi xong bản sender, sắp khởi động lại
+#define OTA_RPT_SENDER_DL_FAIL    2 // Tải/ghi bản sender lỗi. Chi tiết: mã lỗi ESPhttpUpdate (getLastError, số âm ép u16) hoặc 0 = không nối được Wi-Fi
+#define OTA_RPT_CH32_DL_OK        3 // Đã tải + kiểm xong ch32.bin, BẮT ĐẦU nạp CH32. Chi tiết: kích thước ảnh (byte)
+#define OTA_RPT_CH32_DL_FAIL      4 // Nối Wi-Fi hoặc tải ch32.bin lỗi
+#define OTA_RPT_CH32_NO_UPDATER   5 // CH32 không vào updater
+#define OTA_RPT_CH32_FLASH_FAIL   6 // Nạp lỗi. Chi tiết: mã NAK gần nhất của updater (CH32_BOOT_ERR_*), 0 = hết giờ/không trả lời
+#define OTA_RPT_RESCUE_FROM_STORE 7 // Chế độ cứu: bắt đầu nạp lại từ ảnh đã lưu trong flash ESP. Chi tiết: kích thước ảnh (byte)
+// Không có CH32_FLASH_OK: END được ACK là updater cắt nguồn ESP ngay, không kịp gửi. Thành công thấy qua tin khởi động của app CH32
 
 #define OTA_SENDER 1 // Tải sender.bin.gz rồi tự cập nhật
 #define OTA_CH32   2 // Tải ch32.bin vào flash ESP rồi nạp CH32 qua updater (docs/ch32-updater.md)

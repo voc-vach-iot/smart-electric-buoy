@@ -149,7 +149,7 @@ Lưu ý: nạp riêng app khi chip chưa có updater thì chip không chạy, v�
 ### Báo phiên bản và ra lệnh
 - App gửi thêm 1 byte phiên bản ở cuối log trong khung UART (`LINK_LOG_LEN` = 10, `link_protocol.h`), lấy từ `ch32AppHeader.version`, tức đúng giá trị updater đọc ở 0x08C0. Sender vẫn nhận khung kiểu cũ 12 byte của app trước 7b (phiên bản = 0, không rõ).
 - `struct_message` thêm `ch32_ver` và `flags`, `ota_message` thêm `ch32_ver` (phiên bản đích). Cả hai nằm trong byte đệm cuối struct nên kích thước không đổi (24 B và 108 B, có `static_assert`): sender/receiver khác đời vẫn nhận gói của nhau.
-- Receiver (`handleEspNowData`): sender cũ hơn `version.json` thì `ota = 1` (sender). Sender đã mới nhất, `ch32_ver` khác 0 và nhỏ hơn số `ch32` thì `ota = 2` (CH32). Cả hai cần VCC >= `OTA_MIN_VCC_MV` và chờ `OTA_RESEND_COOLDOWN_MS` (1 giờ) giữa 2 lệnh cùng loại, mốc tính riêng. V10 hiện `rx N / tx N / ch32 N`.
+- Receiver (`handleEspNowData`): sender cũ hơn `version.json` thì `ota = 1` (sender). Sender đã mới nhất, `ch32_ver` khác 0 và nhỏ hơn số `ch32` thì `ota = 2` (CH32). Cả hai cần VCC >= `OTA_MIN_VCC_MV` và chờ `OTA_RESEND_COOLDOWN_MS` (1 giờ) giữa 2 lệnh cùng loại, mốc tính riêng. V10 hiện `Receiver vN | Sender vN | CH32 vN`, kèm `(*vN)` khi release có bản mới chưa ra lệnh, `(⬆vN)` khi gói phao gần nhất đã được ra lệnh.
 
 ### Sender tải và nạp (`runCh32UpdateThenShutdown`)
 1. Gửi 0xA3 giữ nguồn như OTA sender, nối Wi-Fi từ `ota_message` (tối đa 20 s), tải `UPDATE_BASE_URL "ch32.bin"` (HTTPS, BearSSL insecure, bộ đệm như OTA sender) thẳng vào flash ESP theo khối 256 B.
@@ -191,8 +191,25 @@ App vừa nạp xong chỉ ngủ chờ phao nên receiver phải đợi lần ph
 
 Sender gửi `struct_message` có `MSG_FLAG_REPORT_ONLY` (0x02), `status` = tắt. Receiver bỏ qua `status`: không đổi bơm, không đẩy trạng thái bơm; vẫn cập nhật V1/V2, V10, V9 (`last=boot`), ghi V3 "🔄 CH32 vN khởi động". Lệnh OTA tính như gói thường. Sender cũ (trước v3) không nhận khung 0x05 (trả 0xA2 sau thời gian chờ), nên phải lên sender v3 trước CH32 v3.
 
+### Sender báo tiến trình OTA (`OTA_REPORT`, sender v4)
+Trước đây receiver chỉ biết kết quả OTA khi phao gửi tin kế tiếp. Từ sender v4, sender gửi thêm gói `OTA_REPORT` (cuối `enum MessageType`, receiver cũ bỏ qua) qua ESP-NOW unicast tới receiver đã lưu, không chờ ACK, gửi tối đa 2 lần, mỗi lần chờ callback 200 ms. Dùng lại `struct_message` 24 B: `status` = mã `OTA_RPT_*`, `ch32_ver` = phiên bản ảnh, `log_wake` = chi tiết (kích thước ảnh hoặc mã lỗi). Gửi lỗi thì bỏ qua, không ảnh hưởng OTA. Receiver ghi V3:
+
+| Mã | Lúc gửi | Log V3 |
+|---|---|---|
+| `SENDER_DL_OK` | Tải + ghi xong sender, trước 0xA5 | 📥 Sender đã tải bản vX, đang khởi động lại |
+| `SENDER_DL_FAIL` | Wi-Fi/tải lỗi, trước 0xA2 | ❌ Sender tải bản mới lỗi (mã N) |
+| `CH32_DL_OK` | Tải + kiểm xong `ch32.bin`, ngay trước khi tắt Wi-Fi | 📥 Sender đã tải ch32.bin vN (B byte), bắt đầu nạp CH32 |
+| `CH32_DL_FAIL` | Wi-Fi/tải `ch32.bin` lỗi | ❌ Sender tải ch32.bin lỗi |
+| `CH32_NO_UPDATER` | App không vào updater | ❌ CH32 không vào updater (cần nạp ch32_full.bin bằng SWIO) |
+| `CH32_FLASH_FAIL` | `ch32Flash` lỗi, trước EXIT (chi tiết = NAK gần nhất) | ❌ Nạp CH32 vN lỗi (NAK n / updater không trả lời) |
+| `RESCUE_FROM_STORE` | Chế độ cứu, trước khi nạp ảnh đã lưu | 🛟 Chế độ cứu: sender nạp lại CH32 vN từ ảnh đã lưu |
+
+Không có báo "nạp xong": END được ACK là updater cắt nguồn ESP ngay. Kết quả thành công thấy qua tin khởi động của app ("🔄 CH32 vN khởi động", "✅ CH32 đã lên vN"). Mốc 📥 CH32 cho biết lúc bắt đầu nạp (nạp trang chỉ ~4–5 s), dùng để thử rút ESP/pin giữa lúc nạp.
+
+Khi radio đang tắt (báo lỗi nạp, chế độ cứu từ ảnh lưu), sender bật STA trên kênh đã lưu trong EEPROM, gửi, rồi tắt hẳn radio trước khi nạp trang: radio bật làm sụt VCC ESP (~0,3 V qua transistor nguồn). Trong lúc gửi vẫn giữ nguồn (0xA3 khi app còn chạy, PING khi đã ở updater).
+
 ### Còn phải thử trên phần cứng
-1. Toàn bộ luồng: app nhận 0xA4 → READY lý do 0 → nạp 130 trang → app mới chạy, V10 (phần `ch32`) lên phiên bản mới.
+1. Toàn bộ luồng: app nhận 0xA4 → READY lý do 0 → nạp 130 trang → app mới chạy, V10 (phần `CH32`) lên phiên bản mới.
 2. Rút pin lúc đang PAGE → cấp nguồn lại vào chế độ cứu → sender nạp lại từ ảnh đã lưu, không bật Wi-Fi.
 3. Chế độ cứu khi chưa có ảnh (vd vừa OTA sender): xin lệnh, tải, nạp. Đo tổng thời gian ESP bật.
 4. UART1 TX (GPIO2) lúc Wi-Fi đang chạy: phần cứng nên không còn lỗi nhịp như serial mềm cũ; vẫn PING 5 s một lần cho 6 lần thử trong 30 s. Kiểm GPIO2 lúc boot: ROM in log 74880 ra GPIO2, CH32 bỏ qua 200 ms đầu; app chỉ vào updater khi nhận 0xA4 hai lần liền.

@@ -531,6 +531,9 @@
     }
     .ver-label { font-size: 11px; font-weight: 700; color: var(--text-secondary); }
     .ver-value { font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ver-note { font-size: 10.5px; font-weight: 700; color: var(--warning); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .ver-note:empty { display: none; }
+    .ver-note.is-ordered { color: var(--accent-color); }
     .ota-status { font-size: 11.5px; color: var(--text-secondary); min-height: 16px; }
     .ota-status:empty { display: none; }
     .ota-status.is-pending { color: var(--accent-color); font-weight: 700; }
@@ -621,9 +624,9 @@
           <button type="button" class="btn-ota" id="btnOtaCheck">Kiểm tra cập nhật</button>
         </div>
         <div class="ver-grid">
-          <div class="ver-item"><div class="ver-label">Receiver</div><div class="ver-value" id="verReceiver">—</div></div>
-          <div class="ver-item"><div class="ver-label">Sender</div><div class="ver-value" id="verSender">—</div></div>
-          <div class="ver-item"><div class="ver-label">CH32</div><div class="ver-value" id="verCh32">—</div></div>
+          <div class="ver-item"><div class="ver-label">Receiver</div><div class="ver-value" id="verReceiver">—</div><div class="ver-note" id="verReceiverNote"></div></div>
+          <div class="ver-item"><div class="ver-label">Sender</div><div class="ver-value" id="verSender">—</div><div class="ver-note" id="verSenderNote"></div></div>
+          <div class="ver-item"><div class="ver-label">CH32</div><div class="ver-value" id="verCh32">—</div><div class="ver-note" id="verCh32Note"></div></div>
         </div>
         <div class="ota-status" id="otaStatus"></div>
         <div>
@@ -1038,17 +1041,21 @@
         return out;
       }
 
-      // V10: "rx 2 / tx 2 / ch32 1" ("?" = chưa biết). Dạng số cũ ("2") chỉ là phiên bản receiver.
+      // V10: "Receiver v3 | Sender v3 | CH32 v2 (*v3)" ("?" = chưa biết). "(*vN)" = có vN, chờ cập nhật;
+      // "(⬆vN)" = đã ra lệnh / đang cập nhật lên vN. Đọc cả dạng cũ "rx 2 / tx 2 / ch32 1" và số trần ("2" = receiver).
+      // Mỗi phần trả { ver: 'v2' | '?' | '', next: 'v3' | '', ordered: bool }.
       function parseVersions(raw) {
         const str = cleanStr(raw);
         const fmt = (v) => (!v ? '' : /^\d+$/.test(v) ? 'v' + v : v);
-        if (/^\d+$/.test(str)) return { rx: fmt(str), tx: '', ch32: '' };
-        const get = (re) => { const m = re.exec(str); return m ? fmt(m[1]) : ''; };
-        return {
-          rx: get(/\brx\s*([^\s\/]+)/i),
-          tx: get(/\btx\s*([^\s\/]+)/i),
-          ch32: get(/\bch32\s*([^\s\/]+)/i)
+        const empty = () => ({ ver: '', next: '', ordered: false });
+        if (/^\d+$/.test(str)) return { rx: { ver: fmt(str), next: '', ordered: false }, tx: empty(), ch32: empty() };
+        const get = (names) => {
+          const re = new RegExp('\\b(?:' + names + ')\\s*v?(\\d+|\\?)(?:\\s*\\(\\s*([*\u2B06])\\s*v?(\\d+)\\s*\\))?', 'i');
+          const m = re.exec(str);
+          if (!m) return empty();
+          return { ver: fmt(m[1]), next: m[3] ? 'v' + m[3] : '', ordered: m[2] === '\u2B06' };
         };
+        return { rx: get('Receiver|rx'), tx: get('Sender|tx'), ch32: get('CH32') };
       }
 
       function setOtaPending(pending, msg) {
@@ -1067,9 +1074,15 @@
 
       function renderDeviceCard() {
         const ver = parseVersions(state.fwVersions);
-        document.getElementById('verReceiver').textContent = ver.rx || DASH;
-        document.getElementById('verSender').textContent = ver.tx || DASH;
-        document.getElementById('verCh32').textContent = ver.ch32 || DASH;
+        const showVer = (id, v) => {
+          document.getElementById(id).textContent = v.ver || DASH;
+          const note = document.getElementById(id + 'Note');
+          note.textContent = !v.next ? '' : v.ordered ? 'đang cập nhật lên ' + v.next : 'có ' + v.next + ', chờ cập nhật';
+          note.classList.toggle('is-ordered', v.ordered);
+        };
+        showVer('verReceiver', ver.rx);
+        showVer('verSender', ver.tx);
+        showVer('verCh32', ver.ch32);
 
         const lg = parseBuoyLogs(state.buoyLogs);
         const num = (n) => (n === null ? DASH : String(n));

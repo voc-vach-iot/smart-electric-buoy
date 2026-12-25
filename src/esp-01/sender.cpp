@@ -347,6 +347,78 @@ static void wifiOff()
     WiFi.mode(WIFI_OFF);
 }
 
+// ---------- Báo tiến trình OTA cho receiver (OTA_REPORT -> log Blynk V3), xem OTA_RPT_* trong config.h ----------
+#define OTA_RPT_TRIES   2
+#define OTA_RPT_WAIT_MS 200 // Chờ callback gửi mỗi lần
+static volatile int8_t otaRptSendStatus = -1; // -1 = chưa có callback, 0 = gửi được (có ACK tầng MAC)
+
+// ReSharper disable once CppParameterNeverUsed => Phải khớp type callback của esp_now
+static void OnOtaRptSent(uint8_t* mac, const uint8_t status) { otaRptSendStatus = static_cast<int8_t>(status); }
+
+// Gửi OTA_REPORT tới receiver đã lưu (sysConfig), tối đa OTA_RPT_TRIES lần. Gửi lỗi thì thôi, không ảnh hưởng luồng OTA.
+// Wi-Fi STA đang nối: gửi trên kênh router (receiver ở kênh đó), để nguyên Wi-Fi cho người gọi tắt.
+// Radio không nối: bật STA trên kênh đã lưu, gửi rồi tắt hẳn radio (radio bật làm sụt VCC ESP, lúc nạp trang phải tắt).
+// keep() giữ nguồn (holdPower / bootKeepAlive) trong mọi đoạn chờ
+static void sendOtaReport(const uint8_t stage, const uint8_t ch32Ver, const uint16_t detail, void (*keep)())
+{
+    keep();
+    if (sysConfig.magic != EEPROM_MAGIC) loadConfigFromEEPROM();
+    const bool sta = WiFi.status() == WL_CONNECTED;
+    const uint8_t ch = sta ? WiFi.channel() : sysConfig.channel;
+    if (sysConfig.magic != EEPROM_MAGIC || ch < 1 || ch > 13)
+    {
+        DBG_PRINTLN("Dbg: OTA report skipped (no receiver)");
+        return;
+    }
+    if (!sta)
+    {
+        wifiOff(); // Dừng kết nối dở (Wi-Fi hết giờ) trước khi đặt kênh
+        WiFi.mode(WIFI_STA);
+        wifi_set_channel(ch);
+        delay(CHANNEL_SETTLE_DELAY_MS);
+        keep();
+    }
+
+    int8_t res = -1;
+    esp_now_deinit();
+    if (esp_now_init() == 0)
+    {
+        esp_now_set_self_role(ESP_NOW_ROLE_COMBO);
+        esp_now_register_send_cb(OnOtaRptSent);
+        if (esp_now_is_peer_exist(sysConfig.mac)) esp_now_del_peer(sysConfig.mac);
+        if (esp_now_add_peer(sysConfig.mac, ESP_NOW_ROLE_COMBO, ch, nullptr, 0) == 0)
+        {
+            struct_message m = {};
+            m.key = SECRET_KEY;
+            m.msg_type = OTA_REPORT;
+            m.status = stage;
+            m.battery_voltage = myData.battery_voltage;
+            m.fw_version = FW_VERSION_SENDER;
+            m.vcc_mv = myData.vcc_mv;
+            m.ch32_ver = ch32Ver;
+            m.log_wake = detail;
+            for (uint8_t t = 0; t < OTA_RPT_TRIES && res != 0; t++)
+            {
+                otaRptSendStatus = -1;
+                if (esp_now_send(sysConfig.mac, reinterpret_cast<uint8_t*>(&m), sizeof(m)) == 0)
+                {
+                    const unsigned long start = millis();
+                    while (otaRptSendStatus < 0 && millis() - start < OTA_RPT_WAIT_MS)
+                    {
+                        keep();
+                        delay(1);
+                    }
+                }
+                res = otaRptSendStatus;
+                keep();
+            }
+        }
+    }
+    esp_now_deinit();
+    if (!sta) wifiOff();
+    DBG_PRINTF("Dbg: OTA report %d CH %d -> %s\n", stage, ch, res == 0 ? "OK" : "FAIL");
+}
+
 // Tới đây gói trạng thái phao ĐÃ được receiver ACK. Kết nối Wi-Fi của receiver, tải sender.bin.gz từ GitHub
 // (Updater của core nhận ảnh gzip, kiểm chỗ trống theo kích thước nén, eboot giải nén khi khởi động lại).
 // Thành công: báo 0xA5 rồi reset mềm. Lệnh chép ảnh của eboot nằm trong RTC memory, MẤT nếu cắt nguồn (core_esp8266_eboot_command.cpp),
@@ -354,7 +426,11 @@ static void wifiOff()
 // Lỗi: 0xA2 (CH32 cắt nguồn)
 [[noreturn]] static void runOtaThenShutdown()
 {
-    if (!connectOtaWifi(holdPower)) finishAndShutdown(LINK_ESP_SEND_FAIL);
+    if (!connectOtaWifi(holdPower))
+    {
+        sendOtaReport(OTA_RPT_SENDER_DL_FAIL, 0, 0, holdPower);
+        finishAndShutdown(LINK_ESP_SEND_FAIL);
+    }
 
     BearSSL::WiFiClientSecure client;
     setupTlsClient(client);
@@ -365,7 +441,12 @@ static void wifiOff()
     ESPhttpUpdate.onProgress([](int, int) { holdPower(); });
     const t_httpUpdate_return ret = ESPhttpUpdate.update(client, UPDATE_BASE_URL "sender.bin.gz");
     DBG_PRINTF("Dbg: OTA result %d\n", ret);
-    if (ret != HTTP_UPDATE_OK) finishAndShutdown(LINK_ESP_SEND_FAIL);
+    if (ret != HTTP_UPDATE_OK)
+    {
+        sendOtaReport(OTA_RPT_SENDER_DL_FAIL, 0, static_cast<uint16_t>(ESPhttpUpdate.getLastError()), holdPower);
+        finishAndShutdown(LINK_ESP_SEND_FAIL);
+    }
+    sendOtaReport(OTA_RPT_SENDER_DL_OK, 0, 0, holdPower); // Wi-Fi còn nối; rebootOnUpdate(false) nên còn kịp gửi
     linkSend(LINK_ESP_REBOOT);
     linkTx.flush();
     DBG_FLUSH();
@@ -620,12 +701,24 @@ static void bootKeepAlive()
     EspClass::wdtFeed();
 }
 
+// Nạp ảnh đã ở updater rồi chờ bị cắt nguồn. Lỗi thì báo receiver (radio bật/tắt trong lúc updater còn giữ nguồn) trước EXIT.
+// Thành công không báo được: END được ACK là updater cắt nguồn ESP ngay
+[[noreturn]] static void ch32FlashAndFinish(const Ch32ImageRecord& r)
+{
+    const bool done = ch32Flash(r);
+    if (!done) sendOtaReport(OTA_RPT_CH32_FLASH_FAIL, static_cast<uint8_t>(r.version), bootLastNak, bootKeepAlive);
+    waitUpdaterPowerOff(done);
+}
+
 // Receiver ra lệnh OTA_CH32 (gói trạng thái đã ACK, app CH32 đang chờ). Tải ch32.bin, kiểm xong tắt Wi-Fi,
 // gửi 0xA4 cho app chuyển sang updater rồi nạp. Không tải được hoặc app không vào updater: 0xA2 như OTA lỗi
 [[noreturn]] static void runCh32UpdateThenShutdown()
 {
     Ch32ImageRecord r;
     const bool ok = connectOtaWifi(holdPower) && ch32Download(otaInfo.ch32_ver, holdPower, r);
+    // Mốc "đã tải xong, bắt đầu nạp CH32" trên log receiver: gửi lúc Wi-Fi còn nối, ngay trước khi tắt radio
+    if (ok) sendOtaReport(OTA_RPT_CH32_DL_OK, static_cast<uint8_t>(r.version), static_cast<uint16_t>(r.len), holdPower);
+    else sendOtaReport(OTA_RPT_CH32_DL_FAIL, otaInfo.ch32_ver, 0, holdPower);
     wifiOff();
     if (!ok) finishAndShutdown(LINK_ESP_SEND_FAIL);
 
@@ -639,8 +732,12 @@ static void bootKeepAlive()
         uint8_t pl[CH32_BOOT_LEN_READY];
         entered = bootRecv(pl, CH32_ENTER_WAIT_MS) == CH32_BOOT_RSP_READY;
     }
-    if (!entered) finishAndShutdown(LINK_ESP_SEND_FAIL); // CH32 chưa có updater (nạp ch32_full.bin bằng SWIO)
-    waitUpdaterPowerOff(ch32Flash(r));
+    if (!entered) // CH32 chưa có updater (nạp ch32_full.bin bằng SWIO)
+    {
+        sendOtaReport(OTA_RPT_CH32_NO_UPDATER, static_cast<uint8_t>(r.version), 0, holdPower);
+        finishAndShutdown(LINK_ESP_SEND_FAIL);
+    }
+    ch32FlashAndFinish(r);
 }
 
 static bool sendToReceiver();
@@ -666,10 +763,17 @@ static bool sendToReceiver();
         const bool ordered = sendToReceiver() && otaOrdered && otaInfo.ota == OTA_CH32;
         bootKeepAlive();
         const bool ok = ordered && connectOtaWifi(bootKeepAlive) && ch32Download(otaInfo.ch32_ver, bootKeepAlive, r);
+        if (ok) sendOtaReport(OTA_RPT_CH32_DL_OK, static_cast<uint8_t>(r.version), static_cast<uint16_t>(r.len), bootKeepAlive);
+        else if (ordered) sendOtaReport(OTA_RPT_CH32_DL_FAIL, otaInfo.ch32_ver, 0, bootKeepAlive);
         wifiOff();
         if (!ok) waitUpdaterPowerOff(false);
     }
-    waitUpdaterPowerOff(ch32Flash(r));
+    else
+    {
+        // Radio bật để báo rồi tắt hẳn trước khi nạp trang
+        sendOtaReport(OTA_RPT_RESCUE_FROM_STORE, static_cast<uint8_t>(r.version), static_cast<uint16_t>(r.len), bootKeepAlive);
+    }
+    ch32FlashAndFinish(r);
 }
 
 // ---------- Chế độ logs: softAP Phao-Logs-XXXX, trang chỉ đọc ----------
@@ -799,6 +903,178 @@ static void handleLogsExit()
     DBG_PRINTLN("Dbg: Logs AP closed");
     finishAndShutdown(LINK_ESP_DONE);
 }
+
+#ifdef VCC_PROBE
+// ---------- Bản đo sụt áp SS8550 (env esp01s_sender_vccprobe, nạp USB) ----------
+// Phao thức kiểu gì cũng vào đây, không gửi ESP-NOW (bơm không đổi). 3 pha tải khác nhau để đo đồng hồ cùng lúc:
+// 1) Wi-Fi tắt hẳn, 2) Wi-Fi bật chỉ nghe (STA), 3) phát softAP 20.5 dBm + trang kết quả 192.168.4.1.
+// Mỗi pha bỏ VCC_PROBE_SETTLE_MS đầu rồi lấy getVcc mỗi ~100 ms (số thô, không cộng VCC_SS8550_OFFSET)
+#define VCC_PROBE_P1_MS     60000
+#define VCC_PROBE_P2_MS     60000
+#define VCC_PROBE_P3_MS     240000
+#define VCC_PROBE_SETTLE_MS 2000
+#define VCC_PROBE_SAMPLE_MS 100
+
+struct VccStat
+{
+    uint32_t sum;
+    uint16_t n, bad, mn, mx;
+};
+static VccStat probeStat[3];
+static uint8_t probePhase = 0;
+static unsigned long probePhaseStart = 0;
+static uint16_t probeLast = 0;
+static const char* const PROBE_NAMES[3] = {"1. Wi-Fi tắt hẳn", "2. Wi-Fi bật, chỉ nghe (STA)", "3. Phát softAP 20.5 dBm"};
+static const unsigned long PROBE_MS[3] = {VCC_PROBE_P1_MS, VCC_PROBE_P2_MS, VCC_PROBE_P3_MS};
+
+static void probeSample()
+{
+    static unsigned long last = 0;
+    if (millis() - last < VCC_PROBE_SAMPLE_MS) return;
+    last = millis();
+    const uint16_t v = EspClass::getVcc();
+    probeLast = v;
+    if (millis() - probePhaseStart < VCC_PROBE_SETTLE_MS) return;
+    VccStat& s = probeStat[probePhase];
+    if (v < 1500 || v > 4000)
+    {
+        s.bad++;
+        return;
+    }
+    if (s.n == 0 || v < s.mn) s.mn = v;
+    if (s.n == 0 || v > s.mx) s.mx = v;
+    s.sum += v;
+    s.n++;
+}
+
+// Chạy một pha: giữ nguồn, lấy mẫu, (pha 3) phục vụ web. Trả false nếu bấm Thoát
+static bool probeRunPhase(const uint8_t phase, DNSServer* dns, ESP8266WebServer* server)
+{
+    probePhase = phase;
+    probePhaseStart = millis();
+    while (millis() - probePhaseStart < PROBE_MS[phase])
+    {
+        if (dns) dns->processNextRequest();
+        if (server) server->handleClient();
+        if (logsExit) return false;
+        probeSample();
+        holdPower();
+        delay(2);
+    }
+    const VccStat& s = probeStat[phase];
+    (void)s; // Chỉ dùng khi bật DBG
+    DBG_PRINTF("Dbg: Probe pha %u: n=%u bad=%u min=%u avg=%u max=%u\n", phase + 1, s.n, s.bad, s.mn,
+               s.n ? (unsigned)(s.sum / s.n) : 0, s.mx);
+    return true;
+}
+
+static void probeStatText(const uint8_t i, char* out, const size_t len)
+{
+    const VccStat& s = probeStat[i];
+    if (s.n == 0 && s.bad > 0)
+        snprintf(out, len, "ADC không đọc được khi RF tắt (%u mẫu lỗi)", s.bad);
+    else if (s.n == 0)
+        snprintf(out, len, "chưa có");
+    else
+        snprintf(out, len, "%u / <b>%u</b> / %u mV (%u mẫu%s)", s.mn, (unsigned)(s.sum / s.n), s.mx, s.n,
+                 s.bad ? ", có mẫu lỗi" : "");
+}
+
+static unsigned long probeRemainS()
+{
+    const unsigned long used = millis() - probePhaseStart;
+    return used >= PROBE_MS[probePhase] ? 0 : (PROBE_MS[probePhase] - used) / 1000;
+}
+
+static void handleProbeRoot()
+{
+    char st[3][96];
+    for (uint8_t i = 0; i < 3; i++) probeStatText(i, st[i], sizeof(st[i]));
+    char buf[1500];
+    snprintf(buf, sizeof(buf),
+             "<!DOCTYPE html><html lang=\"vi\"><head><meta charset=\"utf-8\">"
+             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+             "<meta http-equiv=\"refresh\" content=\"5\"><title>Phao - Đo VCC</title>"
+             "<style>body{font-family:sans-serif;max-width:460px;margin:16px auto;padding:0 12px}"
+             "td{padding:4px 8px;border-bottom:1px solid #ddd}td:last-child{text-align:right}"
+             "button{margin-top:16px;padding:10px 24px;font-size:16px}</style></head><body>"
+             "<h2>Phao - Đo sụt áp SS8550</h2><p>getVcc thô: min / <b>TB</b> / max</p><table>"
+             "<tr><td>%s</td><td>%s</td></tr><tr><td>%s</td><td>%s</td></tr><tr><td>%s</td><td>%s</td></tr>"
+             "<tr><td>VCC bây giờ</td><td><b>%u mV</b></td></tr>"
+             "<tr><td>Pha đang chạy</td><td>%u (còn %lu s)</td></tr></table>"
+             "<form action=\"/exit\"><button>Thoát</button></form>"
+             "<p><a href=\"/json\">JSON</a></p></body></html>",
+             PROBE_NAMES[0], st[0], PROBE_NAMES[1], st[1], PROBE_NAMES[2], st[2], probeLast, probePhase + 1,
+             probeRemainS());
+    logsServer->send(200, "text/html; charset=utf-8", buf);
+}
+
+static void handleProbeJson()
+{
+    char buf[320];
+    int n = snprintf(buf, sizeof(buf), "{\"phase\":%u,\"remain_s\":%lu,\"vcc_now\":%u,\"phases\":[", probePhase + 1,
+                     probeRemainS(), probeLast);
+    for (uint8_t i = 0; i < 3 && n > 0 && n < (int)sizeof(buf); i++)
+    {
+        const VccStat& s = probeStat[i];
+        n += snprintf(buf + n, sizeof(buf) - n, "%s{\"n\":%u,\"bad\":%u,\"min\":%u,\"avg\":%u,\"max\":%u}", i ? "," : "",
+                      s.n, s.bad, s.mn, s.n ? (unsigned)(s.sum / s.n) : 0, s.mx);
+    }
+    if (n > 0 && n < (int)sizeof(buf)) snprintf(buf + n, sizeof(buf) - n, "]}");
+    logsServer->send(200, "application/json", buf);
+}
+
+[[noreturn]] static void runVccProbeThenShutdown()
+{
+    holdPower();
+    esp_now_deinit();
+    WiFi.persistent(false);
+
+    // Pha 1: tắt hẳn RF
+    WiFi.mode(WIFI_OFF);
+    WiFi.forceSleepBegin();
+    delay(1);
+    probeRunPhase(0, nullptr, nullptr);
+
+    // Pha 2: bật RF, STA không kết nối (chỉ nghe)
+    WiFi.forceSleepWake();
+    delay(1);
+    WiFi.setOutputPower(SENDER_TX_POWER_DBM);
+    WiFi.mode(WIFI_STA);
+    WiFi.disconnect();
+    probeRunPhase(1, nullptr, nullptr);
+
+    // Pha 3: phát softAP công suất tối đa + trang kết quả
+    uint8_t mac[6];
+    WiFi.macAddress(mac);
+    char ssid[20];
+    snprintf(ssid, sizeof(ssid), "Phao-Do-%02X%02X", mac[4], mac[5]);
+    WiFi.setOutputPower(SENDER_TX_POWER_DBM);
+    WiFi.mode(WIFI_AP);
+    WiFi.softAP(ssid);
+    DNSServer dns;
+    dns.start(53, "*", WiFi.softAPIP());
+    ESP8266WebServer server(80);
+    logsServer = &server;
+    server.on("/", handleProbeRoot);
+    server.on("/json", handleProbeJson);
+    server.on("/exit", handleLogsExit);
+    server.onNotFound(handleProbeRoot);
+    server.begin();
+    probeRunPhase(2, &dns, &server);
+
+    const unsigned long t = millis();
+    while (millis() - t < 300)
+    {
+        server.handleClient();
+        delay(2);
+    }
+    server.stop();
+    dns.stop();
+    WiFi.softAPdisconnect(true);
+    finishAndShutdown(LINK_ESP_DONE);
+}
+#endif
 
 // Gói trạng thái đã được ACK: có lệnh OTA thì cập nhật (sender hoặc CH32), không thì báo xong
 [[noreturn]] static void onStatusAcked()
@@ -962,6 +1238,9 @@ void setup()
     }
     if (frameState == FRAME_UPDATER_READY) runCh32Rescue(); // CH32 đang ở updater, không có khung trạng thái
     ackGotFrame();
+#ifdef VCC_PROBE
+    runVccProbeThenShutdown(); // Bản đo: mọi khung đều vào đo, không gửi ESP-NOW
+#endif
     if (frameState == LINK_CH_MODE_LOGS) runLogsApThenShutdown();
     myData.status = frameState == LINK_CH_FLOAT_EMPTY ? PUMP_ON : PUMP_OFF;
     // Tin khởi động của CH32: chỉ báo phiên bản/VCC/logs, receiver bỏ qua status (vẫn nhận lệnh OTA như gói thường)
