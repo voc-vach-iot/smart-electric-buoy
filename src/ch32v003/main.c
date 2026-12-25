@@ -30,19 +30,23 @@ static const POWER_WakeupPin_t wakeupPins[] = {
     {PIN_PUMP_FULL, POWER_WAKEUP_RISING}
 };
 
-static const POWER_WakeupConfiguration_t wakeupConfig = {
+// Luôn thức bằng chân phao; timeoutMs do loop() đặt (xem sleepTimeoutMs), nguồn nào tới trước thì thức trước:
+// - 0: chỉ thức khi phao kích hoạt, không dùng hẹn giờ
+// - Đang lỗi phao (cả 2 cùng HIGH lúc ngủ): không chân nào có kéo xuống nên khi phao hở ra sẽ không có cạnh lên
+//   đánh thức. Ngủ kèm hẹn giờ FLOAT_ERR_RECHECK_MS để thức kiểm lại định kỳ.
+// - Đang chờ gửi lại (gửi trạng thái phao hỏng): hẹn giờ theo SEND_RETRY_MINUTES
+static POWER_WakeupConfiguration_t wakeupConfig = {
     .pins = wakeupPins,
     .pinCount = 2,
-    .timeoutMs = 0 // Bằng 0: Chỉ thức khi phao kích hoạt, không dùng hẹn giờ
+    .timeoutMs = 0
 };
 
-// Đang lỗi phao (cả 2 cùng HIGH lúc ngủ): không chân nào có kéo xuống nên khi phao hở ra sẽ không có cạnh lên
-// đánh thức. Ngủ kèm hẹn giờ để thức kiểm lại định kỳ.
-static const POWER_WakeupConfiguration_t wakeupConfigFloatErr = {
-    .pins = wakeupPins,
-    .pinCount = 2,
-    .timeoutMs = FLOAT_ERR_RECHECK_MS
-};
+// Lịch gửi lại khi gửi trạng thái phao hỏng (phút), mốc cuối lặp mãi
+static const uint8_t sendRetryMinutes[] = SEND_RETRY_MINUTES;
+#define SEND_RETRY_STEPS ((uint8_t)(sizeof(sendRetryMinutes) / sizeof(sendRetryMinutes[0])))
+
+// 0 = không chờ gửi lại; k > 0 = trạng thái phao chưa gửi được, ngủ hẹn giờ sendRetryMinutes[k - 1] rồi gửi lại
+static uint8_t sendRetryStep = 0;
 
 // ------------------------------------------------------------------------
 // UART với ESP. TX: USART1 phần cứng, remap-2 (AFIO_PCFR1: USART1_RM[1:0] = 10 -> TX = PD6, RX = PD5).
@@ -256,7 +260,8 @@ static void waitEspRebootQuiet()
 // Cấp nguồn ESP, lặp khung UART tới khi ESP trả lời, chờ 0xA1/0xA2 rồi ngắt nguồn ESP.
 // Chế độ logs: ESP phát softAP và gửi 0xA3 định kỳ để giữ nguồn, xong thì trả 0xA1.
 // 0xA5 (sender vừa OTA xong, tự reset mềm để eboot chép ảnh): giữ nguồn, im ESP_REBOOT_QUIET_MS, đọc lại phao rồi lặp khung lại.
-// Trả trạng thái phao đã gửi thật (có thể khác state nếu phao đổi trong lúc ESP khởi động lại)
+// Trả trạng thái phao đã gửi thật (có thể khác state nếu phao đổi trong lúc ESP khởi động lại),
+// FLOAT_STATE_NONE nếu gửi hỏng (ESP báo 0xA2 hoặc không trả lời)
 static FloatState_t sendStateToEsp(FloatState_t state)
 {
     uint8_t code = floatCode(state);
@@ -385,7 +390,23 @@ static FloatState_t sendStateToEsp(FloatState_t state)
     digitalWrite(PIN_ESP_ACK_WAIT, LOW);
     if (code == LINK_CH_MODE_LOGS) logs.lastWake = code;
     printf("-> [LOG]: Da ngat nguon ESP.\r\n");
-    return state;
+    return result > 0 ? state : FLOAT_STATE_NONE;
+}
+
+// Gửi trạng thái phao EMPTY/FULL. Được thì ghi lastSentState, xóa lịch gửi lại; hỏng thì giữ lastSentState,
+// tiến tới mốc gửi lại kế tiếp (kẹt ở mốc cuối). Trả 1 nếu gửi được
+static uint8_t sendFloatState(const FloatState_t state)
+{
+    const FloatState_t sent = sendStateToEsp(state);
+    if (sent != FLOAT_STATE_NONE)
+    {
+        lastSentState = sent;
+        sendRetryStep = 0;
+        return 1;
+    }
+    if (sendRetryStep < SEND_RETRY_STEPS) sendRetryStep++;
+    printf("-> [LOG]: Hen gui lai sau %d phut\r\n", sendRetryMinutes[sendRetryStep - 1]);
+    return 0;
 }
 
 // Gửi tới khi trạng thái phao thật khớp với lần gửi gần nhất: phao đổi trạng thái trong lúc đang gửi
@@ -408,9 +429,14 @@ static void sendFloatUntilSettled(const uint8_t maxSends)
             sendStateToEsp(state);
             continue;
         }
-        if (state == lastSentState) break;
+        if (state == lastSentState)
+        {
+            sendRetryStep = 0; // Phao đã về đúng trạng thái receiver đang biết: không còn gì phải gửi lại
+            break;
+        }
 
-        lastSentState = sendStateToEsp(state);
+        // Hỏng thì thôi, chờ hẹn giờ gửi lại (gửi lại ngay thường cũng hỏng vì receiver đang bận/mất điện)
+        if (!sendFloatState(state)) break;
     }
 }
 
@@ -422,13 +448,19 @@ static void loop()
     printf("-> [LOG]: Chuan bi chim vao Sleep...\r\n");
     delayMs(5);
 
-    // Đang lỗi phao thì ngủ kèm hẹn giờ (xem wakeupConfigFloatErr); chỉ cấu hình lại khi đổi
-    static uint8_t timerWakeup = 0;
-    if (timerWakeup != floatErrLatched)
+    // Hẹn giờ thức (xem wakeupConfig): lỗi phao ưu tiên (giữ như cũ), hết lỗi phao mà còn chờ gửi lại thì dùng lịch
+    // gửi lại; chỉ cấu hình lại khi đổi. setup() đã cấu hình timeoutMs = 0
+    const uint32_t timeoutMs = floatErrLatched ? FLOAT_ERR_RECHECK_MS
+                             : sendRetryStep  ? (uint32_t)sendRetryMinutes[sendRetryStep - 1] * 60000UL
+                                              : 0;
+    if (wakeupConfig.timeoutMs != timeoutMs)
     {
-        timerWakeup = floatErrLatched;
-        powerConfigureWakeup(timerWakeup ? &wakeupConfigFloatErr : &wakeupConfig);
+        wakeupConfig.timeoutMs = timeoutMs;
+        powerConfigureWakeup(&wakeupConfig);
     }
+
+    // Trạng thái phao lúc đi ngủ, để đoán thức do hẹn giờ gửi lại (thư viện không báo nguồn đánh thức)
+    const FloatState_t beforeSleep = readFloatRaw();
 
     // Trở kéo xuống nội (~45k) chỉ cần cho chân phao đang LOW (thả nổi khi phao hở, chờ cạnh lên).
     // Chân đang HIGH đã bị phao nối cứng lên 3.3V: để kéo xuống thì ~73µA chảy qua trở nội suốt lúc ngủ.
@@ -443,6 +475,9 @@ static void loop()
     pinMode(PIN_PUMP_EMPTY, INPUT_PULLDOWN);
     delayMs(1);
 
+    // Thức do hẹn giờ gửi lại (chân chỉ đánh thức khi có cạnh lên, tức phao đã đổi): không đếm lần thức,
+    // vẫn đọc phao ổn định và gửi nếu khác lastSentState. Chân dội rồi về như cũ cũng tính như hẹn giờ, không sao
+    const uint8_t retryWake = !floatErrLatched && sendRetryStep && readFloatRaw() == beforeSleep;
     if (floatErrLatched)
     {
         // Thức do hẹn giờ kiểm lại: vẫn đóng cả hai thì ngủ tiếp, không đếm lần thức
@@ -451,7 +486,10 @@ static void loop()
     }
 
     printf("\r\n===============================================\r\n");
-    logs.wake++;
+    if (retryWake)
+        printf("-> [LOG]: Thuc de gui lai\r\n");
+    else
+        logs.wake++;
     espRebootsThisWake = 0;
 
     sendFloatUntilSettled(FLOAT_MAX_SENDS);
@@ -475,12 +513,14 @@ int main()
     delayMs(1);
     const FloatState_t state = readFloatStable();
     printf("-> [LOG]: Khoi dong, trang thai phao: %d\r\n", state);
+    // Gửi phao cạn/đầy hỏng: giữ lastSentState, hẹn gửi lại (sendFloatState); tin chỉ báo hỏng thì thôi, không gửi lại
+    uint8_t sentOk = 1;
     if (state == FLOAT_STATE_EMPTY || state == FLOAT_STATE_FULL)
-        lastSentState = sendStateToEsp(state);
+        sentOk = sendFloatState(state);
     else
         sendStateToEsp(FLOAT_STATE_BOOT);
-    // Phao có thể đổi trong lúc đang gửi (nhất là khi có OTA): đọc lại như sau mỗi lần thức
-    sendFloatUntilSettled(FLOAT_MAX_SENDS - 1);
+    // Phao có thể đổi trong lúc đang gửi (nhất là khi có OTA): đọc lại như sau mỗi lần thức. Hỏng thì chờ hẹn giờ
+    if (sentOk) sendFloatUntilSettled(FLOAT_MAX_SENDS - 1);
     while (1)
     {
         loop();

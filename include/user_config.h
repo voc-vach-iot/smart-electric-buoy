@@ -47,5 +47,8 @@
 #define LOGS_HOLD_MIN_MS        2000   // Đóng cả 2 phao (nối tắt) ít nhất chừng này rồi thả -> chế độ logs; ngắn hơn coi như dội
 #define FLOAT_ERR_HOLD_MS       10000  // Đóng cả 2 phao tới chừng này -> lỗi phao (floatErr), không bật ESP
 #define FLOAT_ERR_RECHECK_MS    60000  // Đang lỗi phao: ngủ có hẹn giờ, thức kiểm lại xem phao đã về trạng thái hợp lệ chưa
+// Gửi trạng thái phao hỏng (ESP báo 0xA2 hoặc không trả lời): ngủ có hẹn giờ rồi gửi lại, mỗi lần hỏng tiếp thì sang mốc
+// kế tiếp, mốc cuối lặp mãi tới khi gửi được (phút, <= 255). Phao đổi trong lúc chờ vẫn thức bằng chân và gửi ngay
+#define SEND_RETRY_MINUTES      {1, 2, 5, 10, 30, 60}
 
 #endif

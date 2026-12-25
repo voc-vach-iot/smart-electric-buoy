@@ -64,7 +64,7 @@ Mạch gửi:
 1. Phao đổi trạng thái, chân PC1 (FULL) hoặc PC4 (EMPTY) lên cao, CH32 thức.
 2. CH32 chờ trạng thái ổn định rồi cấp nguồn cho ESP-01S, lặp gửi khung UART (trạng thái phao + bộ đếm logs) vào RX của ESP.
 3. ESP nhận khung, trả 0xA0 qua GPIO2, đo pin, gửi ESP-NOW cho mạch nhận.
-4. Nhận được ACK từ mạch nhận, ESP trả 0xA1 (lỗi thì 0xA2). CH32 ngắt nguồn ESP và ngủ lại (quá 10 giây không trả lời thì cưỡng bức ngắt).
+4. Nhận được ACK từ mạch nhận, ESP trả 0xA1 (lỗi thì 0xA2). CH32 ngắt nguồn ESP và ngủ lại (quá 10 giây không trả lời thì cưỡng bức ngắt). Gửi trạng thái phao lỗi (0xA2 hoặc không trả lời) thì CH32 không coi là đã gửi: ngủ kèm hẹn giờ rồi gửi lại sau 1, 2, 5, 10, 30 phút, sau đó mỗi 60 phút tới khi được (`SEND_RETRY_MINUTES` trong `user_config.h`); phao đổi trong lúc chờ vẫn đánh thức và gửi ngay.
 
 Mỗi lần app CH32 khởi động (vừa nạp, thay pin, sụt nguồn), nó báo ngay: phao đang cạn/đầy thì gửi trạng thái như thường, còn lại gửi tin chỉ báo (mã 0x05, cờ `MSG_FLAG_REPORT_ONLY`) để receiver cập nhật phiên bản, pin, logs mà không đổi bơm (xem docs/ch32-updater.md).
 
