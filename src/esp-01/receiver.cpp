@@ -1105,9 +1105,11 @@ void loop()
     // V10 chưa từng có giá trị trên server (sync không trả) -> tự ghi phiên bản sau 5 s
     if (!versionsPushed && Blynk.connected() && millis() - blynkConnectedMs > 5000) pushVersions();
 
-    // Kiểm tra cập nhật: theo yêu cầu từ Blynk hoặc mỗi 6 giờ (không chạy khi vừa khôi phục trạng thái bơm)
+    // Kiểm tra cập nhật: theo yêu cầu từ Blynk, lần đầu sau khởi động (10 s sau khi nối Blynk, để biết ngay bản
+    // sender/CH32 trên release, kể cả ngay sau khi receiver tự cập nhật), rồi mỗi 6 giờ (không chạy khi vừa khôi phục trạng thái bơm)
     if (!restoring && Blynk.connected() &&
-        (updateRequested || millis() - lastUpdateCheckMs >= UPDATE_CHECK_INTERVAL_MS))
+        (updateRequested || (lastUpdateCheckMs == 0 && millis() - blynkConnectedMs > 10000) ||
+         millis() - lastUpdateCheckMs >= UPDATE_CHECK_INTERVAL_MS))
     {
         updateRequested = false;
         checkForUpdate();

@@ -170,7 +170,7 @@ Tự dựng template Blynk: tạo template, thêm datastream theo bảng trên (
 
 ## OTA qua GitHub Releases
 
-Receiver tự kiểm tra `version.json` mỗi 6 giờ (hoặc nhấn nút Blynk V11) và tự nạp `receiver.bin.gz` nếu số `receiver` lớn hơn `FW_VERSION_RECEIVER`. Phiên bản hiện tại hiển thị ở V10 (phần `Receiver`).
+Receiver tự kiểm tra `version.json` khoảng 10 s sau khi khởi động và nối Blynk, sau đó mỗi 6 giờ (hoặc nhấn nút Blynk V11) và tự nạp `receiver.bin.gz` nếu số `receiver` lớn hơn `FW_VERSION_RECEIVER`. Phiên bản hiện tại hiển thị ở V10 (phần `Receiver`).
 
 Phát hành: tăng số trong `include/fw_version.h`, commit, gắn tag `v*` rồi đẩy tag lên GitHub. Workflow `.github/workflows/release.yml` build và đăng `receiver.bin`, `sender.bin` (nạp tay), `receiver.bin.gz`, `sender.bin.gz` (bản `gzip -9` cho OTA: tải nhanh hơn ~28%, core ESP8266 tự giải nén khi khởi động lại), `ch32.bin` (ảnh app CH32, không nén), `ch32_full.bin` (nạp SWIO lần đầu), `version.json`. Bản ESP cũ (v1) vẫn tải `.bin` thường nên giữ cả hai.
 
