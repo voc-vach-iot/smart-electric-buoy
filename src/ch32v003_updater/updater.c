@@ -9,7 +9,7 @@
  *   0x04 update: app nhảy vào (không reset, ESP đang bật) -> phiên nạp -> tắt ESP -> reset phần mềm.
  *
  * Chân (khớp include/user_config.h, J4M6): pin6 PC2 nguồn ESP qua PNP (LOW = bật), pin1 PD6 USART1 TX remap-2,
- * pin3 PA2 nhận bit-bang từ GPIO0 ESP.
+ * pin3 PA2 nhận bit-bang từ GPIO2 ESP (UART1 TX, link v2).
  */
 #include "ch32fun.h"
 #include "ch32_boot_protocol.h"
@@ -81,7 +81,7 @@ static void espPower(const uint32_t on)
     pinCfg(GPIOC, ESP_PWR_PIN, CFG_OUT_PP);
 }
 
-// Tắt ESP và khóa 2 chân link ở LOW như app (không rò ngược vào ESP; GPIO0 không bị kéo lên khi ESP bật lại)
+// Tắt ESP và khóa 2 chân link ở LOW như app (không rò ngược vào ESP; GPIO2 không bị kéo lên khi ESP bật lại)
 static void espOff(void)
 {
     while (!(USART1->STATR & USART_FLAG_TC)) {}

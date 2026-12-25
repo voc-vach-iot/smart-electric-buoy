@@ -34,7 +34,7 @@ Dây link CH32 ↔ ESP-01S sender (link v2, `include/link_protocol.h`):
 - ESP GPIO2 → CH32 pin3 (PA2): UART1 TX của ESP (`Serial1`), 19200. **Đổi dây so với bản cũ: trước nối GPIO0, nay nối GPIO2.**
 - ESP TX (GPIO1): chỉ để xem log debug. GPIO0 để trống.
 
-Ảnh sơ đồ mạch gửi ở trên và file Fritzing **chưa cập nhật** việc đổi GPIO0 sang GPIO2.
+File Fritzing `docs/fritzing/sender.fzz` đã nối PA2 sang GPIO2. Trên ảnh, dây này nằm dưới module ESP nên không thấy.
 
 Bảng nối chi tiết, bảng chân MCU, cách nối bơm vào contactor: **[docs/WIRING.md](docs/WIRING.md)**. File Fritzing nguồn: `docs/fritzing/sender.fzz`, `docs/fritzing/receiver.fzz`.
 
@@ -49,7 +49,6 @@ Phao điện mỗi hãng nối khác nhau. Đo thông mạch trước khi nối,
 | `esp01s_receiver_uart` | ESP-01 mạch nhận, nạp qua mạch nạp USB |
 | `esp01s_receiver_passthrough` / `esp01s_receiver_ota` | Mạch nhận nạp tạm: lần đầu qua ESP32, các lần sau qua Wi-Fi (OTA) |
 | `esp32_passthrough` | ESP32 làm cầu nạp cho ESP-01 |
-| `esp32_ch32_emulator` | ESP32 giả CH32V003 để test mạch gửi trên bàn |
 | `esp32_power_probe` | ESP32 đo áp VCC và chân ACK của ESP-01 trên bo phao |
 
 ```sh
